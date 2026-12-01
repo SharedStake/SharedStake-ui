@@ -13,6 +13,7 @@ import {
   registerOrUpdateModule,
   resolveBeaconDeposit,
   assertDerivedWithdrawalCredentials,
+  validateBootstrapSeed,
   waitForMined,
 } from "../helpers/moduleDeployment";
 import {resolveGovernanceAddress, resolveNodeOperatorAddress} from "../helpers/governance";
@@ -49,6 +50,11 @@ const func: DeployFunction = async hre => {
   // Use a deterministic moduleId derived from a human-readable label so off-chain
   // tooling can compute it without needing a deployment artifact.
   const moduleId = hre.ethers.keccak256(hre.ethers.toUtf8Bytes("SOLO_VALIDATOR_1"));
+  const router = await connect(StakingRouter__factory);
+  const stToken = await connect(StToken__factory);
+  const seedEth = process.env.V2_BOOTSTRAP_SEED_ETH?.trim() || "0.01";
+  const seedAmountWei = hre.ethers.parseEther(seedEth);
+  await validateBootstrapSeed(router, moduleId, mintCapWei, {amountWei: seedAmountWei, stToken}, "ValidatorModule");
 
   // Deploy ValidatorModule as UUPS proxy (idempotent)
   const existingVM = await hre.deployments.getOrNull("ValidatorModule");
@@ -81,13 +87,10 @@ const func: DeployFunction = async hre => {
 
   // Register with the router. mintCapEth = 0 means unlimited (MVP); production
   // deployments should set a sane risk budget here.
-  const router = await connect(StakingRouter__factory);
   const moduleType = await validatorModule.moduleType();
   const moduleCodeHash = await validatorModule.implementationCodeHash();
   await allowlistModuleCodeHash(router, moduleType, moduleCodeHash, govSigner, "ValidatorModule");
   await enableCodeHashAllowlistEnforcement(router, govSigner);
-  const stToken = await connect(StToken__factory);
-  const seedEth = process.env.V2_BOOTSTRAP_SEED_ETH ?? "0.01";
   await registerOrUpdateModule(
     router,
     govSigner,
@@ -96,7 +99,7 @@ const func: DeployFunction = async hre => {
     mintCapWei,
     "ValidatorModule",
     {setDefault: true, verify: true, pauseAfterRegistration, guardianSigner: govSigner,
-      seed: {signer: accounts.deployer, amountWei: hre.ethers.parseEther(seedEth), stToken}},
+      seed: {signer: accounts.deployer, amountWei: seedAmountWei, stToken}},
   );
 
   // Queue wiring: the module funds the queue (allowlisted funder) and the queue reads the router.

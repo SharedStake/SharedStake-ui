@@ -12,6 +12,10 @@ import {waitForMined} from "../helpers/moduleDeployment";
 import {resolveHandoverParties} from "../helpers/roleHandover";
 
 const SGT_ADDRESS_ENV_KEYS = ["V2_SGT_ADDRESS"];
+const ERC20_METADATA_ABI = [
+  "function decimals() view returns (uint8)",
+  "function totalSupply() view returns (uint256)",
+];
 
 function readConfiguredSgtAddress(): string | undefined {
   for (const key of SGT_ADDRESS_ENV_KEYS) {
@@ -20,6 +24,40 @@ function readConfiguredSgtAddress(): string | undefined {
     return value.trim();
   }
   return undefined;
+}
+
+async function validateSgtToken(hre: Parameters<DeployFunction>[0], sgtAddress: string): Promise<void> {
+  const code = await hre.ethers.provider.getCode(sgtAddress);
+  if (!code || code === "0x") {
+    throw new Error(`Configured SGT address ${sgtAddress} has no contract code; refusing to deploy VoteEscrowV2.`);
+  }
+  const token = new hre.ethers.Contract(sgtAddress, ERC20_METADATA_ABI, hre.ethers.provider);
+  try {
+    const [decimals, totalSupply] = await Promise.all([token.decimals(), token.totalSupply()]);
+    if (decimals === undefined || totalSupply === undefined) {
+      throw new Error("missing decimals() or totalSupply() return value");
+    }
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `Configured SGT address ${sgtAddress} failed ERC-20 verification (decimals/totalSupply): ${reason}`,
+    );
+  }
+}
+
+async function grantTimelockRoleIfNeeded(
+  timelock: any,
+  deployer: any,
+  role: string,
+  account: string,
+  label: string,
+): Promise<void> {
+  if (await timelock.hasRole(role, account)) {
+    console.log(`  ${label} already granted to ${account}; skipping.`);
+    return;
+  }
+  console.log(`  Granting ${label} to ${account}...`);
+  await waitForMined(timelock.connect(deployer).grantRole(role, account));
 }
 
 /**
@@ -74,6 +112,8 @@ const func: DeployFunction = async hre => {
     console.log("  Using existing SGTV2:", sgtAddress);
   }
 
+  await validateSgtToken(hre, sgtAddress);
+
   // ── 2. VoteEscrowV2 ─────────────────────────────────────────────────────────
   const minLocked = hre.ethers.parseEther("1"); // 1 SGT minimum lock
   const {contract: voteEscrow} = await deploy(VoteEscrowV2__factory, {
@@ -112,17 +152,10 @@ const func: DeployFunction = async hre => {
   const CANCELLER_ROLE = await timelock.connect(accounts.deployer).CANCELLER_ROLE();
   const TIMELOCK_ADMIN_ROLE = await timelock.connect(accounts.deployer).TIMELOCK_ADMIN_ROLE();
 
-  console.log("  Granting PROPOSER to Governor...");
-  await waitForMined(timelock.connect(accounts.deployer).grantRole(PROPOSER_ROLE, governor.target));
-
-  console.log("  Granting EXECUTOR to Governor...");
-  await waitForMined(timelock.connect(accounts.deployer).grantRole(EXECUTOR_ROLE, governor.target));
-
-  console.log(`  Granting EXECUTOR to governance signer (${gov})...`);
-  await waitForMined(timelock.connect(accounts.deployer).grantRole(EXECUTOR_ROLE, gov));
-
-  console.log(`  Granting CANCELLER to governance signer (${gov})...`);
-  await waitForMined(timelock.connect(accounts.deployer).grantRole(CANCELLER_ROLE, gov));
+  await grantTimelockRoleIfNeeded(timelock, accounts.deployer, PROPOSER_ROLE, governor.target as string, "PROPOSER");
+  await grantTimelockRoleIfNeeded(timelock, accounts.deployer, EXECUTOR_ROLE, governor.target as string, "EXECUTOR");
+  await grantTimelockRoleIfNeeded(timelock, accounts.deployer, EXECUTOR_ROLE, gov, "EXECUTOR (governance signer)");
+  await grantTimelockRoleIfNeeded(timelock, accounts.deployer, CANCELLER_ROLE, gov, "CANCELLER (governance signer)");
 
   // Guardian multisig gets CANCELLER (veto on queued operations). Only the deployer can grant it here:
   // after the renounce below the timelock is its own admin. 015 renounces the signer's EXECUTOR/CANCELLER.
@@ -135,12 +168,15 @@ const func: DeployFunction = async hre => {
     isLocal: !!isLocal,
     getCode: a => hre.ethers.provider.getCode(a),
   });
-  console.log(`  Granting CANCELLER to guardian (${guardian})...`);
-  await waitForMined(timelock.connect(accounts.deployer).grantRole(CANCELLER_ROLE, guardian));
+  await grantTimelockRoleIfNeeded(timelock, accounts.deployer, CANCELLER_ROLE, guardian, "CANCELLER (guardian)");
 
   // OZ 4.9 TimelockController: admin role is TIMELOCK_ADMIN_ROLE (DEFAULT_ADMIN_ROLE is not held by anyone).
-  console.log("  Renouncing deployer TIMELOCK_ADMIN_ROLE on Timelock...");
-  await waitForMined(timelock.connect(accounts.deployer).renounceRole(TIMELOCK_ADMIN_ROLE, accounts.deployer.address));
+  if (await timelock.hasRole(TIMELOCK_ADMIN_ROLE, accounts.deployer.address)) {
+    console.log("  Renouncing deployer TIMELOCK_ADMIN_ROLE on Timelock...");
+    await waitForMined(timelock.connect(accounts.deployer).renounceRole(TIMELOCK_ADMIN_ROLE, accounts.deployer.address));
+  } else {
+    console.log("  Deployer TIMELOCK_ADMIN_ROLE on Timelock already renounced; skipping.");
+  }
   const DEFAULT_ADMIN_ROLE = await timelock.DEFAULT_ADMIN_ROLE();
   if (
     (await timelock.hasRole(TIMELOCK_ADMIN_ROLE, accounts.deployer.address)) ||
@@ -153,11 +189,21 @@ const func: DeployFunction = async hre => {
   // ── Transfer VoteEscrowV2.gov to Timelock ──────────────────────────────────
   // Security requirement: penalty rate and collector changes must go through
   // the 48h governance delay, not a single EOA key.
-  console.log("  Transferring VoteEscrowV2.gov to GovernanceTimelock...");
-  await waitForMined(voteEscrow.connect(govSigner).transferGov(timelock.target as string));
+  const timelockAddr = timelock.target as string;
+  const currentVeGov = await voteEscrow.gov();
+  if (currentVeGov.toLowerCase() === timelockAddr.toLowerCase()) {
+    console.log("  VoteEscrowV2.gov already transferred to GovernanceTimelock; skipping.");
+  } else if (currentVeGov.toLowerCase() === govSigner.address.toLowerCase()) {
+    console.log("  Transferring VoteEscrowV2.gov to GovernanceTimelock...");
+    await waitForMined(voteEscrow.connect(govSigner).transferGov(timelockAddr));
+  } else {
+    throw new Error(
+      `VoteEscrowV2.gov is ${currentVeGov}; expected bootstrap signer ${govSigner.address} or timelock ${timelockAddr}`,
+    );
+  }
   const veGov = await voteEscrow.gov();
-  if (veGov.toLowerCase() !== (timelock.target as string).toLowerCase()) {
-    throw new Error(`VoteEscrowV2.gov assertion failed: got ${veGov}, expected ${timelock.target}`);
+  if (veGov.toLowerCase() !== timelockAddr.toLowerCase()) {
+    throw new Error(`VoteEscrowV2.gov assertion failed: got ${veGov}, expected ${timelockAddr}`);
   }
   console.log("  VoteEscrowV2.gov verified as GovernanceTimelock.");
 

@@ -140,6 +140,45 @@ export async function enableCodeHashAllowlistEnforcement(router: any, govSigner:
   await waitForMined(router.connect(govSigner).enableCodeHashEnforcement());
 }
 
+const DEAD_ADDRESS = "0x000000000000000000000000000000000000dEaD";
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+const DEFAULT_MIN_BOOTSTRAP_WEI = 1_000_000_000_000_000n;
+
+/**
+ * Validate bootstrap seed amount against StakingRouter.MIN_BOOTSTRAP and the module's mint cap
+ * before registration. Only enforced when StToken share supply is empty (first mint).
+ */
+export async function validateBootstrapSeed(
+  router: any,
+  moduleId: string,
+  mintCapWei: bigint,
+  seed: {amountWei: bigint; stToken: any},
+  name: string,
+): Promise<void> {
+  const totalShares: bigint = await seed.stToken.getTotalShares();
+  if (totalShares !== 0n) return;
+
+  const minBootstrap: bigint =
+    typeof router.MIN_BOOTSTRAP === "function" ? BigInt(await router.MIN_BOOTSTRAP()) : DEFAULT_MIN_BOOTSTRAP_WEI;
+  if (seed.amountWei < minBootstrap) {
+    throw new Error(
+      `[${name}] Bootstrap seed ${seed.amountWei} wei is below StakingRouter.MIN_BOOTSTRAP (${minBootstrap} wei).`,
+    );
+  }
+
+  const moduleInfo = await router.modules(moduleId);
+  const existingAddr: string = moduleInfo.addr ?? moduleInfo[0];
+  const existingCap: bigint = BigInt(moduleInfo.mintCapEth ?? moduleInfo[2] ?? 0n);
+  const effectiveCap =
+    existingAddr && existingAddr.toLowerCase() !== ZERO_ADDRESS ? existingCap : mintCapWei;
+
+  if (effectiveCap > 0n && seed.amountWei > effectiveCap) {
+    throw new Error(
+      `[${name}] Bootstrap seed ${seed.amountWei} wei exceeds module mintCap (${effectiveCap} wei).`,
+    );
+  }
+}
+
 /**
  * Register a module with StakingRouter (or skip if already registered).
  * Optionally sets it as the default module and verifies the registration.
@@ -160,9 +199,13 @@ export async function registerOrUpdateModule(
     seed?: {signer: SignerWithAddress; amountWei: bigint; stToken: any};
   } = {},
 ): Promise<void> {
+  if (opts.seed) {
+    await validateBootstrapSeed(router, moduleId, mintCapWei, opts.seed, name);
+  }
+
   // Check if already registered.
   const [existingAddr] = await router.modules(moduleId);
-  if (existingAddr && existingAddr.toLowerCase() !== "0x0000000000000000000000000000000000000000") {
+  if (existingAddr && existingAddr.toLowerCase() !== ZERO_ADDRESS) {
     if (existingAddr.toLowerCase() === moduleAddr.toLowerCase()) {
       console.log(`  [${name}] Already registered at ${existingAddr}`);
     } else {
@@ -185,18 +228,29 @@ export async function registerOrUpdateModule(
     }
   }
 
-  // Bootstrap the share supply before any pause so the first mint cannot be front-run.
-  if (opts.seed) await seedRouter(router, moduleId, opts.seed, name);
-
-  if (opts.pauseAfterRegistration) {
-    await pauseModuleAfterRegistrationIfRequested(
-      router,
-      opts.guardianSigner ?? govSigner,
-      moduleId,
-      name,
-      opts.pauseAfterRegistration,
-    );
+  let seedError: unknown;
+  try {
+    // Bootstrap the share supply before any pause so the first mint cannot be front-run.
+    if (opts.seed) await seedRouter(router, moduleId, opts.seed, name);
+  } catch (err) {
+    seedError = err;
+  } finally {
+    if (opts.pauseAfterRegistration) {
+      try {
+        await pauseModuleAfterRegistrationIfRequested(
+          router,
+          opts.guardianSigner ?? govSigner,
+          moduleId,
+          name,
+          opts.pauseAfterRegistration,
+        );
+      } catch (pauseErr) {
+        if (!seedError) throw pauseErr;
+        console.error(`  [${name}] Failed to pause module after seed failure:`, pauseErr);
+      }
+    }
   }
+  if (seedError) throw seedError;
 
   if (opts.verify) {
     const [verifyAddr] = await router.modules(moduleId);
@@ -206,8 +260,6 @@ export async function registerOrUpdateModule(
     console.log(`  [${name}] Registration verified ✓`);
   }
 }
-
-const DEAD_ADDRESS = "0x000000000000000000000000000000000000dEaD";
 
 /** Makes the first deposit (if supply is empty) and asserts dead shares exist and rate is 1.0. */
 export async function seedRouter(

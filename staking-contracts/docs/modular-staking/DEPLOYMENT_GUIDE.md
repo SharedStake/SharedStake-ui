@@ -19,7 +19,7 @@ This guide documents the deployment sequence for the SharedStake V2 modular stak
 | 11  | 011_stTokenERC4626Wrapper.ts       | StTokenERC4626Wrapper       | V2_GOV_ADDRESS, optional V2_WRAPPER_SEED_AMOUNT | Seeds the wrapper on non-local networks when configured                                                           |
 | 12  | *(012_dvtModule.ts — deferred)*    | DVTModule                   | *Not part of PR 379. Deploy separately via feat/dvt-module (PR 381) after audit.* | N/A                                               |
 | 13  | 013_quorumOracleAdapter.ts         | QuorumOracleAdapter         | V2_GOV_ADDRESS                                  | N/A                                                                                                               |
-| 14  | 014_governance.ts                  | GovernanceTimelock          | V2_GOV_ADDRESS                                  | N/A                                                                                                               |
+| 14  | 014_governance.ts                  | GovernanceTimelock          | V2_GOV_ADDRESS, V2_SGT_ADDRESS (non-local)             | Grants Timelock roles, renounces admin, transfers VoteEscrowV2.gov (idempotent on resume)                         |
 | 15  | 015_governanceHandover.ts          | N/A                         | V2_GOV_ADDRESS                                  | Transfers DEFAULT_ADMIN_ROLE and GOV to Timelock for all governed contracts                                       |
 | 16  | 016_referralCodeRegistryWiring.ts  | N/A                         | V2_GOV_ADDRESS                                  | Additional role wiring for referral system                                                                        |
 | 17  | 017_referralRegistry.ts            | ReferralRegistry            | V2_GOV_ADDRESS                                  | Grants ROUTER to StakingCore/StakingRouter, FEE_CTRL to StakingRouter, sets registry on StakingCore/StakingRouter |
@@ -34,7 +34,7 @@ This guide documents the deployment sequence for the SharedStake V2 modular stak
 - `V2_OPERATOR_ADDRESS`: Operator address (optional, defaults to governance on local)
 - `V2_NODE_OPERATOR_ADDRESS`: Keeper EOA address (required on non-local networks at handover; holds the automated keeper roles)
 - `V2_ORACLE_SUBMITTER_ADDRESSES`: Comma-separated list of oracle submitter addresses (required for non-local networks)
-- `V2_SGT_ADDRESS`: SGT token address for OperatorRegistry on non-local networks
+- `V2_SGT_ADDRESS`: SGT token address for VoteEscrowV2 (`014_governance.ts`) and OperatorRegistry (`020_operatorRegistry.ts`) on non-local networks (`014` verifies contract code and ERC-20 `decimals()`/`totalSupply()` before deploying VoteEscrowV2)
 - `V2_OPERATOR_ETH_BOND_PER_SLOT`, `V2_OPERATOR_SGT_BOND_PER_SLOT`, `V2_OPERATOR_MAX_SLOTS`: optional OperatorRegistry bond tier overrides
 - `V2_OPERATOR_NFT_ADDRESS` or `NFT_CONTRACT_ADDRESS`: optional ERC-721 contract for operator NFT bond credit
 - `V2_OPERATOR_NFT_SGT_CREDIT`: optional SGT-denominated credit per locked NFT
@@ -51,7 +51,7 @@ Role placement after handover (015):
   - Localhost (one key, no `multiSig`/`alice`/`bob`): same as hardhat, with signer == deployer; guardian and keeper fall back to env addresses, else fixed test addresses (`0x...0a11ce`, `0x...0b0b`).
   - 015 ends with a post-condition that throws if the signer or deployer holds anything outside that list, if the guardian lacks GUARDIAN or timelock CANCELLER, or if the timelock lacks DEFAULT_ADMIN on a governed contract.
 - Preflight: `preflightEnv()` runs first in 001 (non-local) and again in 015, so missing guardian/keeper env fails before any transaction.
-- Re-runs: 015 invoked alone is idempotent (grants skip if held, revokes skip if absent). A tagged re-run (`--tags governance-handover` or `modular-staking`) is not: it re-executes the dependency scripts, and they fail once the deployer has given up its admin roles (004 `addMinter`, 014 role grants). Resume a partial handover with 015 alone.
+- Re-runs: `014` is idempotent across interruptions (skips already-granted Timelock roles, already-renounced admin, and already-transferred `VoteEscrowV2.gov`). `015` invoked alone is idempotent (grants skip if held, revokes skip if absent). A tagged re-run (`--tags governance-handover` or `modular-staking`) is not: it re-executes dependency scripts that fail once the deployer/signer has given up admin roles (`004` `addMinter`, or `014` if roles are missing after `015` revoked `EXECUTOR`/`CANCELLER`). Resume a partial handover with `015` alone.
 - Keepers: `withdrawalFinalizer` and `balanceMonitor` sign with `GUARDIAN_PRIVATE_KEY`, but the guardian is now a multisig and cannot sign them. They need their own keeper role; a FINALIZER role is planned on the accounting branch. The keepers are unchanged here.
 - On hardhat, named accounts `alice` (guardian) and `bob` (keeper) are used.
 
