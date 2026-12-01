@@ -157,7 +157,7 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         uint256 expiry;
     }
 
-    /// @notice Single-use GUARDIAN allowance for one net loss above the cap, per module.
+    /// @notice Single-use GUARDIAN allowance for one |delta| (gain with CL-only excess or net loss) above the cap, per module.
     mapping(bytes32 => LossOverride) public lossOverride;
 
     /// @dev Registered validator-type module ids (for `minValidatorReportRefTime`).
@@ -422,11 +422,13 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     /// @inheritdoc IStakingRouter
     /// @dev Pooled ETH moves only here. `newTarget` is absolute (CL + in-flight deposits);
     ///      `creditable` is absorbed module ETH the oracle's cumulative figure lets us credit.
-    ///      Gains (CL + credited) above `maxDeltaBps` of the baseline defer the surplus credit
-    ///      (carry stays uncredited at the module); a CL-only excess reverts. Net losses above
-    ///      `maxLossBps` need a live GUARDIAN override. Any accepted loss report clears the override.
-    ///      The loss cap is per report (adapters enforce the minimum report interval); the adapters'
-    ///      `maxSlashBps` is no longer used.
+    ///      When `ST_TOKEN.getTotalShares() == 0`, nothing is credited (carry stays uncredited at
+    ///      the module). Gains (CL + credited) above `maxDeltaBps` of the baseline defer the surplus
+    ///      credit (carry stays uncredited at the module); a CL-only excess needs a live GUARDIAN
+    ///      override covering the gain (bounds |delta| in either direction) or reverts. Net losses
+    ///      above `maxLossBps` also need a live GUARDIAN override. Any accepted loss report (or a
+    ///      gain report that uses it) clears the override. The loss cap is per report (adapters
+    ///      enforce the minimum report interval); the adapters' `maxSlashBps` is no longer used.
     function reportModuleBeaconBalance(
         bytes32 moduleId,
         uint256 newTarget,
@@ -452,17 +454,25 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         if (total >= prior) {
             credited = creditable;
             if (prior == 0) {
-                // No baseline yet: only absorbed ETH may be credited, never CL value.
+                // No baseline yet: only absorbed ETH may be credited, never CL value,
+                // and nothing at all while no stToken shares exist.
                 if (newTarget != 0) revert BeaconBaselineNotInitialized(moduleId, newTarget);
+                if (ST_TOKEN.getTotalShares() == 0) credited = 0;
             } else {
                 uint256 gain = total - prior;
                 uint256 cap = (prior * maxDeltaBps) / 10000;
                 if (gain > cap) {
                     uint256 excess = gain - cap;
                     if (excess > creditable) {
-                        revert BeaconReportSanityFailed(moduleId, (gain * 10000) / prior, maxDeltaBps);
+                        LossOverride storage o = lossOverride[moduleId];
+                        if (o.expiry < block.timestamp || o.maxLoss < gain) {
+                            revert BeaconReportSanityFailed(moduleId, (gain * 10000) / prior, maxDeltaBps);
+                        }
+                        delete lossOverride[moduleId];
+                        emit LossOverrideConsumed(moduleId, gain);
+                    } else {
+                        credited = creditable - excess;
                     }
-                    credited = creditable - excess;
                 }
             }
             uint256 booked = newTarget + credited - prior;
@@ -479,7 +489,7 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
             uint256 netLoss = prior - total;
             uint256 lossCap = (prior * maxLossBps) / 10000;
             if (netLoss > lossCap) {
-                LossOverride memory o = lossOverride[moduleId];
+                LossOverride storage o = lossOverride[moduleId];
                 if (o.expiry < block.timestamp || o.maxLoss < netLoss) {
                     revert NetLossExceedsCap(moduleId, netLoss, lossCap);
                 }
@@ -1156,8 +1166,9 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         emit MaxLossBpsSet(bps);
     }
 
-    /// @notice Allow exactly one net loss of at most `maxLoss` on `moduleId` until `expiry`.
+    /// @notice Allow one |delta| (gain with CL-only excess or net loss) of at most `maxLoss` on `moduleId` until `expiry`.
     /// @dev GUARDIAN (fast path, not the timelock). Expiry is at most 3 days ahead.
+    ///      Single-use: bounds |delta| in either direction and is cleared on use (or on any accepted loss report).
     function setLossOverride(bytes32 moduleId, uint256 maxLoss, uint256 expiry) external onlyRole(GUARDIAN) {
         _requireModuleRegistered(moduleId);
         if (expiry > block.timestamp + 3 days) revert Errors.InvalidAmount();

@@ -313,9 +313,11 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
         emit FunderSet(funder, allowed);
     }
 
-    /// @notice GUARDIAN may set pause flags; only GOV may clear them.
-    function setPauseFlags(uint256 flags) external onlyRole(GUARDIAN) {
-        if (pauseFlags & ~flags != 0 && !hasRole(GOV, msg.sender)) revert Errors.Unauthorized();
+    /// @notice GUARDIAN or GOV may set pause flags; only GOV may clear them.
+    function setPauseFlags(uint256 flags) external {
+        bool isGov = hasRole(GOV, msg.sender);
+        if (!isGov && !hasRole(GUARDIAN, msg.sender)) revert Errors.Unauthorized();
+        if (pauseFlags & ~flags != 0 && !isGov) revert Errors.Unauthorized();
         pauseFlags = flags;
         emit PauseFlagsSet(flags);
     }

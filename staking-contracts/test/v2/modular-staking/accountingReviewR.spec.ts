@@ -1,0 +1,274 @@
+/**
+ * Review findings R-01..R-04 reproduction & regression tests for V3 modular-staking accounting.
+ */
+import {ethers, network, upgrades} from "hardhat";
+import {expect} from "chai";
+import {parseEther as E, ZeroAddress} from "ethers";
+import {Ctx, setupAccounting, h} from "./helpers/accountingV3";
+
+describe("V3 accounting review findings (R-01..R-04)", function () {
+  this.timeout(600_000);
+
+  it("R-01: reportBeacon(0,0,donation,t) before any shares exist must not credit donation or brick deposits", async () => {
+    const [gov, , user, donor, oracle] = await ethers.getSigners();
+    const SOLO = h("SOLO_R01");
+
+    const st = await (await ethers.getContractFactory("StToken")).deploy();
+    const router = await upgrades.deployProxy(
+      await ethers.getContractFactory("StakingRouter"),
+      [await st.getAddress(), gov.address],
+      {kind: "uups"},
+    );
+    await st.addMinter(await router.getAddress());
+
+    const beacon = await (await ethers.getContractFactory("MockBeaconDeposit")).deploy();
+    const vm = await upgrades.deployProxy(
+      await ethers.getContractFactory("ValidatorModule"),
+      [await router.getAddress(), SOLO, gov.address, await beacon.getAddress()],
+      {kind: "uups"},
+    );
+    await router.connect(gov).registerModule(SOLO, await vm.getAddress(), 0);
+    await router.connect(gov).setDefaultModule(SOLO);
+    await vm.connect(gov).grantRole(h("ORACLE"), oracle.address);
+
+    // Pre-deposit donation to the validator module while totalShares == 0.
+    const vmAddr = await vm.getAddress();
+    await donor.sendTransaction({to: vmAddr, value: E("1")});
+
+    const ts1 = (await ethers.provider.getBlock("latest"))!.timestamp;
+    await vm.connect(oracle).reportBeacon(0, 0, E("1"), ts1);
+
+    // Carry must remain uncredited at the module so totalPooledEther stays 0 while totalShares == 0.
+    expect(await st.getTotalShares()).to.eq(0n);
+    expect(await st.totalPooledEther()).to.eq(0n);
+    expect(await vm.uncreditedEther()).to.eq(E("1"));
+    expect(await vm.bufferedEther()).to.eq(0n);
+
+    // Deposits must not compute 0 shares and revert.
+    await router.connect(user).submit(ZeroAddress, {value: E("1")});
+    expect(await st.getTotalShares()).to.eq(E("1"));
+    expect(await st.totalPooledEther()).to.eq(E("1"));
+
+    // Once shares exist, a subsequent report credits the uncredited carry.
+    await network.provider.send("evm_increaseTime", [10]);
+    await network.provider.send("evm_mine", []);
+    const ts2 = (await ethers.provider.getBlock("latest"))!.timestamp;
+    await vm.connect(oracle).reportBeacon(0, 0, E("1"), ts2);
+    expect(await vm.uncreditedEther()).to.eq(0n);
+    expect(await vm.bufferedEther()).to.eq(E("2"));
+    expect(await st.totalPooledEther()).to.eq(E("2"));
+  });
+
+  describe("R-02: cumulative appeared count after exits must not trigger adapter BalanceDriftTooHigh", () => {
+    async function deployAdapterHarness(useQuorum: boolean) {
+      const [gov, , user, oracle, op, sub1, sub2] = await ethers.getSigners();
+      const SOLO = h("SOLO_R02");
+
+      const st = await (await ethers.getContractFactory("StToken")).deploy();
+      const router = await upgrades.deployProxy(
+        await ethers.getContractFactory("StakingRouter"),
+        [await st.getAddress(), gov.address],
+        {kind: "uups"},
+      );
+      await st.addMinter(await router.getAddress());
+
+      const beacon = await (await ethers.getContractFactory("MockBeaconDeposit")).deploy();
+      const vm = await upgrades.deployProxy(
+        await ethers.getContractFactory("ValidatorModule"),
+        [await router.getAddress(), SOLO, gov.address, await beacon.getAddress()],
+        {kind: "uups"},
+      );
+      await router.connect(gov).registerModule(SOLO, await vm.getAddress(), 0);
+      await router.connect(gov).setDefaultModule(SOLO);
+      await vm.connect(gov).grantRole(h("NODE_OPERATOR"), op.address);
+      await vm.connect(gov).setOperatorRegistry(ZeroAddress);
+
+      const vmAddr = await vm.getAddress();
+      let adapter: any;
+      if (useQuorum) {
+        adapter = await (await ethers.getContractFactory("QuorumOracleAdapter")).deploy(vmAddr, gov.address, 2);
+        await adapter.connect(gov).addSubmitter(sub1.address);
+        await adapter.connect(gov).addSubmitter(sub2.address);
+      } else {
+        adapter = await (await ethers.getContractFactory("OracleAdapter")).deploy(vmAddr, gov.address);
+        await adapter.connect(gov).addSubmitter(oracle.address);
+      }
+      await vm.connect(gov).grantRole(h("ORACLE"), await adapter.getAddress());
+
+      // Fund 11 validators (352 ETH) and push all 11 deposits to beacon.
+      await router.connect(user).submit(ZeroAddress, {value: E("352")});
+      const creds = "0x01" + "00".repeat(11) + vmAddr.slice(2).toLowerCase();
+      for (let i = 0; i < 11; i++) {
+        const pk = ethers.hexlify(ethers.randomBytes(48));
+        await vm.connect(gov).approvePubkey(pk);
+        await vm
+          .connect(op)
+          .depositToBeaconChain(pk, creds, ethers.hexlify(ethers.randomBytes(96)), ethers.hexlify(ethers.randomBytes(32)));
+      }
+
+      // 9 validators exit -> 288 ETH arrives at module; 10 appeared, 1 still in-flight (32 ETH CL + 32 ETH transient).
+      await network.provider.send("hardhat_setBalance", [
+        vmAddr,
+        "0x" + (E("288") + (await ethers.provider.getBalance(vmAddr))).toString(16),
+      ]);
+
+      return {gov, oracle, sub1, sub2, router, st, vm, adapter, SOLO};
+    }
+
+    it("OracleAdapter accepts new validator appearing after exits and keeps tuple/module bounds", async () => {
+      const {oracle, router, vm, adapter, SOLO} = await deployAdapterHarness(false);
+
+      await network.provider.send("evm_increaseTime", [3600]);
+      await network.provider.send("evm_mine", []);
+      const ts1 = (await ethers.provider.getBlock("latest"))!.timestamp - 30;
+      await adapter.connect(oracle).submitReport(10, E("32"), E("288"), ts1);
+
+      // 11th validator appears: (11, 64 ETH, 288 ETH). Avg jumps 3.2 -> 5.818 ETH (8181 bps), net delta = 0.
+      await network.provider.send("evm_increaseTime", [3600]);
+      await network.provider.send("evm_mine", []);
+      const ts2 = (await ethers.provider.getBlock("latest"))!.timestamp - 30;
+      await adapter.connect(oracle).submitReport(11, E("64"), E("288"), ts2);
+
+      expect(await vm.beaconValidators()).to.eq(11n);
+      expect(await vm.beaconBalance()).to.eq(E("64"));
+      expect(await router.moduleBeaconBalance(SOLO)).to.eq(E("64"));
+
+      // Absolute bounds still enforced: non-monotonic appeared reverts, >48 ETH/validator reverts, >2048 ETH/validator reverts.
+      await network.provider.send("evm_increaseTime", [3600]);
+      await network.provider.send("evm_mine", []);
+      const ts3 = (await ethers.provider.getBlock("latest"))!.timestamp - 30;
+      await expect(adapter.connect(oracle).submitReport(10, E("64"), E("288"), ts3)).to.be.revertedWithCustomError(
+        vm,
+        "BeaconValidatorCountNotMonotonic",
+      );
+      await expect(adapter.connect(oracle).submitReport(11, E("529"), E("288"), ts3)).to.be.revertedWithCustomError(
+        vm,
+        "BeaconBalanceSanityFailed",
+      );
+      await expect(adapter.connect(oracle).submitReport(11, E("22529"), E("288"), ts3)).to.be.revertedWithCustomError(
+        adapter,
+        "InvalidBeaconReportTuple",
+      );
+    });
+
+    it("QuorumOracleAdapter accepts new validator appearing after exits (10 appeared, 9 exited -> 11th appears)", async () => {
+      const {sub1, sub2, router, vm, adapter, SOLO} = await deployAdapterHarness(true);
+
+      await network.provider.send("evm_increaseTime", [3600]);
+      await network.provider.send("evm_mine", []);
+      const ts1 = (await ethers.provider.getBlock("latest"))!.timestamp - 30;
+      await adapter.connect(sub1).submitReport(10, E("32"), E("288"), ts1);
+      await adapter.connect(sub2).submitReport(10, E("32"), E("288"), ts1);
+
+      await network.provider.send("evm_increaseTime", [3600]);
+      await network.provider.send("evm_mine", []);
+      const ts2 = (await ethers.provider.getBlock("latest"))!.timestamp - 30;
+      await adapter.connect(sub1).submitReport(11, E("64"), E("288"), ts2);
+      await adapter.connect(sub2).submitReport(11, E("64"), E("288"), ts2);
+
+      expect(await vm.beaconValidators()).to.eq(11n);
+      expect(await vm.beaconBalance()).to.eq(E("64"));
+      expect(await router.moduleBeaconBalance(SOLO)).to.eq(E("64"));
+    });
+  });
+
+  it("R-03: written-off validator appearing later uses bounded, single-use, expiring GUARDIAN delta override", async () => {
+    const c: Ctx = await setupAccounting();
+    const routerFull = await ethers.getContractAt("StakingRouter", c.routerAddr);
+
+    await c.submit(c.a, E("96"));
+    await c.deposit32(3);
+    await c.report(1, E("32"), 0n);
+
+    // Book a 64 ETH write-off loss for the two missing deposits.
+    await c.vm.connect(c.gov).writeOffMissingDeposits(2);
+    let now = (await ethers.provider.getBlock("latest"))!.timestamp;
+    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("64"), now + 86400);
+    await c.report(1, E("32"), 0n);
+    expect(await c.router.moduleBeaconBalance(c.moduleId)).to.eq(E("32"));
+
+    // Written-off validator #2 appears later: +32 ETH CL-only gain (> 10% maxDeltaBps).
+    // 1. Without an override, ordinary A8 protection reverts.
+    await expect(c.report(2, E("64"), 0n)).to.be.revertedWithCustomError(routerFull, "BeaconReportSanityFailed");
+
+    // 2. Undersized override (maxLoss < gain) reverts.
+    now = (await ethers.provider.getBlock("latest"))!.timestamp;
+    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("31"), now + 86400);
+    await expect(c.report(2, E("64"), 0n)).to.be.revertedWithCustomError(routerFull, "BeaconReportSanityFailed");
+
+    // 3. Expired override reverts.
+    now = (await ethers.provider.getBlock("latest"))!.timestamp;
+    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("32"), now + 5);
+    await network.provider.send("evm_increaseTime", [10]);
+    await network.provider.send("evm_mine", []);
+    await expect(c.report(2, E("64"), 0n)).to.be.revertedWithCustomError(routerFull, "BeaconReportSanityFailed");
+
+    // 4. Live override covering the gain succeeds, emits LossOverrideConsumed, and clears the override.
+    now = (await ethers.provider.getBlock("latest"))!.timestamp;
+    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("32"), now + 86400);
+    const ts = await c.nextTs();
+    await network.provider.send("evm_setNextBlockTimestamp", [ts]);
+    await expect(c.vm.connect(c.oracle).reportBeacon(2, E("64"), 0n, ts))
+      .to.emit(routerFull, "LossOverrideConsumed")
+      .withArgs(c.moduleId, E("32"));
+
+    expect(await c.router.moduleBeaconBalance(c.moduleId)).to.eq(E("64"));
+    expect(await c.vm.beaconValidators()).to.eq(2n);
+    const [maxLoss, expiry] = await routerFull.lossOverride(c.moduleId);
+    expect(maxLoss).to.eq(0n);
+    expect(expiry).to.eq(0n);
+
+    // 5. Single-use: written-off validator #3 appearing next without a fresh override reverts.
+    await expect(c.report(3, E("96"), 0n)).to.be.revertedWithCustomError(routerFull, "BeaconReportSanityFailed");
+
+    // 6. Ordinary A8 carry still works when gain > cap is covered by creditable ETH (no override needed).
+    await c.router.connect(c.gov).setMaxDeltaBps(100); // 1% of 64 ETH = 0.64 ETH
+    await c.addEth(c.vmAddr, E("2"));
+    const pooledBefore = await c.pooled();
+    await c.report(2, E("64"), E("2"));
+    expect(await c.pooled()).to.eq(pooledBefore + E("0.64"));
+    await c.assertI1();
+  });
+
+  it("R-04: GOV can set/clear WithdrawalQueueV2 pauseFlags and GUARDIAN can only set when roles are separate", async () => {
+    const c: Ctx = await setupAccounting();
+    const q: any = await ethers.getContractAt(
+      [
+        "function setPauseFlags(uint256)",
+        "function grantRole(bytes32,address)",
+        "function revokeRole(bytes32,address)",
+        "function hasRole(bytes32,address) view returns (bool)",
+        "function pauseFlags() view returns (uint256)",
+      ],
+      c.queueAddr,
+    );
+
+    const guardian = c.stranger;
+    const outsider = c.a;
+    await q.connect(c.gov).grantRole(h("GUARDIAN"), guardian.address);
+    await q.connect(c.gov).revokeRole(h("GUARDIAN"), c.gov.address);
+    expect(await q.hasRole(h("GUARDIAN"), c.gov.address)).to.eq(false);
+    expect(await q.hasRole(h("GOV"), guardian.address)).to.eq(false);
+
+    // Outsider cannot set or clear.
+    await expect(q.connect(outsider).setPauseFlags(1n)).to.be.reverted;
+
+    // GUARDIAN sets pause flag and can set additional bits without clearing.
+    await q.connect(guardian).setPauseFlags(1n);
+    expect(await q.pauseFlags()).to.eq(1n);
+    await q.connect(guardian).setPauseFlags(3n);
+    expect(await q.pauseFlags()).to.eq(3n);
+
+    // GUARDIAN cannot clear any bit.
+    await expect(q.connect(guardian).setPauseFlags(1n)).to.be.reverted;
+    await expect(q.connect(guardian).setPauseFlags(0n)).to.be.reverted;
+
+    // GOV (without GUARDIAN role) can clear and also set pause flags.
+    await q.connect(c.gov).setPauseFlags(0n);
+    expect(await q.pauseFlags()).to.eq(0n);
+    await q.connect(c.gov).setPauseFlags(1n);
+    expect(await q.pauseFlags()).to.eq(1n);
+    await q.connect(c.gov).setPauseFlags(0n);
+    expect(await q.pauseFlags()).to.eq(0n);
+  });
+});
