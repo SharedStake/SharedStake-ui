@@ -17,6 +17,7 @@ abstract contract StakingRouterHandler is Properties {
         snapshotAfter();
 
         ghosts.totalDeposited += amount;
+        ghosts.successfulSubmits += 1;
         prop_depositIncreasesActorShares(sharesBefore);
     }
 
@@ -32,6 +33,7 @@ abstract contract StakingRouterHandler is Properties {
         snapshotAfter();
 
         ghosts.totalDeposited += amount;
+        ghosts.successfulSubmits += 1;
         prop_depositIncreasesActorShares(sharesBefore);
     }
 
@@ -47,6 +49,7 @@ abstract contract StakingRouterHandler is Properties {
         stakingRouter.submit{value: msg.value}(referral);
         snapshotAfter();
         ghosts.totalDeposited += msg.value;
+        ghosts.successfulSubmits += 1;
     }
 
     function stakingRouter_submitToModule(bytes32 moduleId, address referral) public payable {
@@ -55,6 +58,7 @@ abstract contract StakingRouterHandler is Properties {
         stakingRouter.submitToModule{value: msg.value}(moduleId, referral);
         snapshotAfter();
         ghosts.totalDeposited += msg.value;
+        ghosts.successfulSubmits += 1;
     }
 
     function _stakingRouter_setMaxDeltaBps(uint256 bps) internal {
