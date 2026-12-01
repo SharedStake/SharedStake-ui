@@ -19,32 +19,30 @@ abstract contract WithdrawalQueueV2Handler is Properties {
         vm.prank(selected);
         withdrawalQueueV2.requestWithdrawals(amounts, selected);
         ghosts.withdrawalRequests += count;
+        ghosts.successfulRequestCalls += 1;
     }
 
     function withdrawalQueueV2_finalize_clamped(uint256 lastRequestSeed) public {
-        _withdrawalQueueV2_finalize(lastRequestSeed, 0);
-    }
-
-    function withdrawalQueueV2_finalizeWithRefund_clamped(uint256 lastRequestSeed, uint256 refundSeed) public {
-        uint256 refund = clampBetween(refundSeed, 1 wei, 1 ether);
-        _withdrawalQueueV2_finalize(lastRequestSeed, refund);
-    }
-
-    function _withdrawalQueueV2_finalize(uint256 lastRequestSeed, uint256 extraEth) internal {
         uint256 nextId = withdrawalQueueV2.nextRequestId();
         uint256 fromId = withdrawalQueueV2.lastFinalizedRequestId() + 1;
         if (fromId >= nextId) return;
         uint256 lastRequestId = clampBetween(lastRequestSeed, fromId, nextId - 1);
-
+        uint256 minRef = stakingRouter.minValidatorReportRefTime();
         uint256 required;
         for (uint256 id = fromId; id <= lastRequestId; id++) {
             WithdrawalQueueV2.WithdrawalRequest memory req = withdrawalQueueV2.getRequest(id);
-            required += req.ethAmount;
+            // Caps bound payout even if share prices change during sequential finalization.
+            required += req.ethCap;
+            if (req.requestedAt >= minRef || required > withdrawalQueueV2.fundedEther()) {
+                lastRequestId = id - 1;
+                break;
+            }
         }
+        if (lastRequestId < fromId) return;
 
-        vm.deal(gov, required + extraEth);
         vm.prank(gov);
-        withdrawalQueueV2.finalize{value: required + extraEth}(lastRequestId);
+        withdrawalQueueV2.finalize(lastRequestId);
+        ghosts.successfulFinalizeCalls += 1;
         ghosts.finalizedRequests += lastRequestId - fromId + 1;
     }
 
@@ -56,8 +54,11 @@ abstract contract WithdrawalQueueV2Handler is Properties {
         if (!req.finalized || req.claimed) return;
 
         address recipient = selectActor(recipientSeed);
+        uint256 beforeBalance = recipient.balance;
         vm.prank(req.owner);
         withdrawalQueueV2.claimWithdrawal(requestId, payable(recipient));
+        ghosts.totalPaidToRequesters += recipient.balance - beforeBalance;
+        ghosts.successfulClaimCalls += 1;
         ghosts.claimedRequests += 1;
     }
 
@@ -85,15 +86,12 @@ abstract contract WithdrawalQueueV2Handler is Properties {
         for (uint256 i; i < count; i++) requestIds[i] = scratch[i];
 
         address recipient = selectActor(recipientSeed);
+        uint256 beforeBalance = recipient.balance;
         vm.prank(owner);
         withdrawalQueueV2.claimWithdrawals(requestIds, payable(recipient));
+        ghosts.totalPaidToRequesters += recipient.balance - beforeBalance;
+        ghosts.successfulClaimCalls += 1;
         ghosts.claimedRequests += count;
-    }
-
-    function withdrawalQueueV2_withdrawRefund() public {
-        if (withdrawalQueueV2.pendingRefunds(gov) == 0) return;
-        vm.prank(gov);
-        withdrawalQueueV2.withdrawRefund();
     }
 
     function withdrawalQueueV2_requestWithdrawals(uint256[] memory amounts, address owner) public {
@@ -112,9 +110,10 @@ abstract contract WithdrawalQueueV2Handler is Properties {
         vm.prank(selected);
         withdrawalQueueV2.requestWithdrawals(clampedAmounts, selected);
         ghosts.withdrawalRequests += count;
+        ghosts.successfulRequestCalls += 1;
     }
 
-    function withdrawalQueueV2_finalize(uint256 lastRequestId) public payable {
+    function withdrawalQueueV2_finalize(uint256 lastRequestId) public {
         withdrawalQueueV2_finalize_clamped(lastRequestId);
     }
 
@@ -125,8 +124,12 @@ abstract contract WithdrawalQueueV2Handler is Properties {
         WithdrawalQueueV2.WithdrawalRequest memory req = withdrawalQueueV2.getRequest(requestId);
         if (!req.finalized || req.claimed) return;
 
+        address selected = toActor(recipient);
+        uint256 beforeBalance = selected.balance;
         vm.prank(req.owner);
-        withdrawalQueueV2.claimWithdrawal(requestId, payable(toActor(recipient)));
+        withdrawalQueueV2.claimWithdrawal(requestId, payable(selected));
+        ghosts.totalPaidToRequesters += selected.balance - beforeBalance;
+        ghosts.successfulClaimCalls += 1;
         ghosts.claimedRequests += 1;
     }
 
@@ -161,8 +164,12 @@ abstract contract WithdrawalQueueV2Handler is Properties {
         uint256[] memory clampedIds = new uint256[](count);
         for (uint256 i; i < count; i++) clampedIds[i] = scratch[i];
 
+        address selected = toActor(recipient);
+        uint256 beforeBalance = selected.balance;
         vm.prank(first.owner);
-        withdrawalQueueV2.claimWithdrawals(clampedIds, payable(toActor(recipient)));
+        withdrawalQueueV2.claimWithdrawals(clampedIds, payable(selected));
+        ghosts.totalPaidToRequesters += selected.balance - beforeBalance;
+        ghosts.successfulClaimCalls += 1;
         ghosts.claimedRequests += count;
     }
 
