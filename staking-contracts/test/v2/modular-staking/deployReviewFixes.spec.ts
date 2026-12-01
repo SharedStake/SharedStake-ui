@@ -437,4 +437,32 @@ describe("deploy review fixes (D-01 .. D-04)", function () {
       expect(dirty.configFailures.some((f: string) => /V2_ETH_ONLY: LSTWrapModule is deployed/.test(f))).to.eq(true);
     });
   });
+
+  describe("timelock signer roles after handover (mutation N8 guard)", () => {
+    it("timelockSignerRoleFailures flags a signer that kept EXECUTOR/CANCELLER", async () => {
+      await deployments.fixture(["modular-staking"]);
+      const mod = await import("../../../scripts/verify-deployment");
+      const timelock = (await deployments.get("GovernanceTimelock")).address;
+      const named = await getNamedAccounts();
+      const signer = named.multiSig ?? named.deployer;
+      // Local runs skip the renounce in 015, so the local governance signer still holds both roles.
+      const kept = await mod.timelockSignerRoleFailures(hre, timelock, [signer]);
+      expect(kept.some((f: string) => /EXECUTOR_ROLE/.test(f))).to.eq(true);
+      expect(kept.some((f: string) => /CANCELLER_ROLE/.test(f))).to.eq(true);
+      expect(await mod.timelockSignerRoleFailures(hre, timelock, [Wallet.createRandom().address])).to.deep.eq([]);
+    });
+  });
+
+  describe("verify-deployment role check actually runs (non-enumerable AccessControl)", () => {
+    it("reports role holders via hasRole and fails admin-class roles held by an EOA", async () => {
+      await deployments.fixture(["modular-staking"]);
+      const mod = await import("../../../scripts/verify-deployment");
+      const r = await mod.verifyDeployment(hre);
+      expect(r.configFailures.filter((f: string) => /role check failed/.test(f))).to.deep.eq([]);
+      expect(r.checks.length).to.be.greaterThan(0);
+      // Locally the guardian is an EOA named account, so admin-class EOA holders are reported.
+      expect(r.failures.some((f: any) => f.role === "GUARDIAN" && f.isEOA)).to.eq(true);
+      expect(r.failures.every((f: any) => ["DEFAULT_ADMIN_ROLE", "GOV", "GUARDIAN", "MINTER"].includes(f.role))).to.eq(true);
+    });
+  });
 });

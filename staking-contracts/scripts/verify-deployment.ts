@@ -23,6 +23,25 @@ interface RoleCheck {
   isEOA: boolean;
 }
 
+const ADMIN_CLASS_ROLES = new Set(["DEFAULT_ADMIN_ROLE", "GOV", "GUARDIAN", "MINTER"]);
+
+/** Failures for any of `signers` still holding EXECUTOR_ROLE or CANCELLER_ROLE on the timelock. */
+export async function timelockSignerRoleFailures(
+  hreInstance: HardhatRuntimeEnvironment,
+  timelockAddress: string,
+  signers: string[],
+): Promise<string[]> {
+  const timelock = await hreInstance.ethers.getContractAt("TimelockController", timelockAddress);
+  const out: string[] = [];
+  for (const roleName of ["EXECUTOR_ROLE", "CANCELLER_ROLE"]) {
+    const role = await timelock[roleName]();
+    for (const s of signers) {
+      if (await timelock.hasRole(role, s)) out.push(`GovernanceTimelock: bootstrap signer ${s} still holds ${roleName}`);
+    }
+  }
+  return out;
+}
+
 export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = hre): Promise<{
   checks: RoleCheck[];
   failures: RoleCheck[];
@@ -41,6 +60,11 @@ export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = 
   };
 
   // Helper to check role holders
+  // Known deploy accounts (named accounts) plus V2_VERIFY_EXTRA_EOAS (comma-separated).
+  const named = await hreInstance.getNamedAccounts();
+  const extra = (process.env.V2_VERIFY_EXTRA_EOAS ?? "").split(",").map(a => a.trim()).filter(Boolean);
+  const candidates = [...new Set([...Object.values(named), ...extra].map(a => ethersClient.getAddress(a)))];
+
   const checkRole = async (
     contractName: string,
     contractAddress: string,
@@ -61,27 +85,17 @@ export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = 
         roleBytes = roleIdentifier[0]; // Assume pre-hashed
       }
 
-      const roleHolderCount = await contract.getRoleMemberCount(roleBytes);
-      for (let i = 0; i < roleHolderCount; i++) {
-        const holder = await contract.getRoleMember(roleBytes, i);
+      // V3 contracts use non-enumerable AccessControl: test each known deploy account with hasRole.
+      for (const holder of candidates) {
+        if (!(await contract.hasRole(roleBytes, holder))) continue;
         const holderIsEOA = await isEOA(holder);
-
-        const check: RoleCheck = {
-          contractName,
-          contractAddress,
-          role: roleName,
-          roleHolder: holder,
-          isEOA: holderIsEOA,
-        };
+        const check: RoleCheck = {contractName, contractAddress, role: roleName, roleHolder: holder, isEOA: holderIsEOA};
         checks.push(check);
-
-        if (holderIsEOA) {
-          failures.push(check);
-        }
+        // Operational roles (ORACLE, NODE_OPERATOR, SUBMITTER) may be EOAs; admin-class roles may not.
+        if (holderIsEOA && ADMIN_CLASS_ROLES.has(roleName)) failures.push(check);
       }
     } catch (error) {
-      // Contract might not be deployed or not have AccessControl
-      console.log(`  Skipping ${contractName}.${roleName}: ${error}`);
+      configFailures.push(`${contractName}.${roleName}: role check failed: ${error}`);
     }
   };
 
@@ -268,6 +282,15 @@ export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = 
         `FeeController.debtPool is ${wiredDebtPool}; expected DebtPool ${debtPoolDeployment.address}`,
       );
     }
+  }
+
+  // Bootstrap signer must not keep timelock EXECUTOR/CANCELLER after handover (015 renounces them on non-local
+  // networks only, so this is enforced off local networks).
+  const isLocalNet = hreInstance.network.tags?.hardhat || hreInstance.network.name === "localhost";
+  if (!isLocalNet && deployments.GovernanceTimelock?.address) {
+    const eoas: string[] = [];
+    for (const a of candidates) if (await isEOA(a)) eoas.push(a);
+    configFailures.push(...(await timelockSignerRoleFailures(hreInstance, deployments.GovernanceTimelock.address, eoas)));
   }
 
   // ETH-only launch profile: no LST module may be deployed or registered.
