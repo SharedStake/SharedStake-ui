@@ -150,7 +150,7 @@ abstract contract Base is StringUtils, Clamp, Deployer, Math {
         validatorModule.grantRole(NODE_OPERATOR_ROLE, nodeOperator);
         validatorModule.setExpectedWithdrawalCredentials(expectedWithdrawalCredentials);
         // The queue starts with requests paused; open them for the fuzzers (after the queue exists).
-        oldVeth2WithdrawalQueue.togglePause(oldVeth2WithdrawalQueue.PAUSE_REQUESTS());
+        oldVeth2WithdrawalQueue.setPaused(oldVeth2WithdrawalQueue.PAUSE_REQUESTS(), false);
         vm.stopPrank();
 
         setupActors();

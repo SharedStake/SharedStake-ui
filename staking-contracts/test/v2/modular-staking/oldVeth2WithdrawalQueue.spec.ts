@@ -32,7 +32,7 @@ describe("OldVeth2WithdrawalQueue", () => {
     queue = await OldVeth2WithdrawalQueue.deploy(vEth2.target, REDEMPTION_RATE, gov.address);
     await queue.connect(gov).grantRole(GUARDIAN_ROLE, guardian.address);
     if (await queue.paused(await queue.PAUSE_REQUESTS())) {
-      await queue.connect(gov).togglePause(await queue.PAUSE_REQUESTS());
+      await queue.connect(gov).setPaused(await queue.PAUSE_REQUESTS(), false);
     }
 
     await vEth2.mint(alice.address, parseEther("20"));
@@ -146,17 +146,36 @@ describe("OldVeth2WithdrawalQueue", () => {
       expect((await queue.getRequest(2)).ethAmount).to.equal(parseEther("0.9"));
     });
 
+    it("finalize refuses a request that would pay 0 ETH and records each repriced request", async () => {
+      await queue.connect(gov).grantRole(FINALIZER_ROLE, bob.address);
+      await queue.connect(alice).requestWithdrawal(parseEther("1"));
+      await queue.connect(alice).requestWithdrawal(parseEther("0.5"));
+      await queue.connect(gov).setRedemptionRate(parseEther("1"));
+      await expect(queue.connect(bob).finalize(1, {value: parseEther("1")}))
+        .to.emit(queue, "RequestRepriced")
+        .withArgs(1, parseEther("1.1"), parseEther("1"));
+      // Rate floor of 1 wei: 0.5 vEth2 quotes to 0 ETH. Finalizing would burn the claim for nothing.
+      await queue.connect(gov).setRedemptionRate(1n);
+      await expect(queue.connect(bob).finalize(2, {value: 0n}))
+        .to.be.revertedWithCustomError(queue, "ZeroFinalizeAmount")
+        .withArgs(2);
+      expect(await queue.lastFinalizedRequestId()).to.eq(1n);
+    });
+
     it("Q2 gives FINALIZER only finalization and lets GUARDIAN pause requests but only GOV unpause", async () => {
       await queue.connect(gov).grantRole(FINALIZER_ROLE, bob.address);
       await queue.connect(alice).requestWithdrawal(parseEther("1"));
       await expect(queue.connect(bob).finalize(1, {value: parseEther("1.1")})).to.emit(queue, "BatchFinalized");
       const pauseRequests = await queue.PAUSE_REQUESTS();
-      await expect(queue.connect(bob).togglePause(pauseRequests)).to.be.reverted;
-      await queue.connect(guardian).togglePause(pauseRequests);
+      await expect(queue.connect(bob).setPaused(pauseRequests, true)).to.be.reverted;
+      await queue.connect(guardian).setPaused(pauseRequests, true);
       await expect(queue.connect(alice).requestWithdrawal(parseEther("1"))).to.be.revertedWithCustomError(queue, "IsPaused");
-      await expect(queue.connect(guardian).togglePause(pauseRequests)).to.be.reverted;
-      await expect(queue.connect(guardian).togglePause(await queue.PAUSE_FINALIZE())).to.be.reverted;
-      await queue.connect(gov).togglePause(pauseRequests);
+      await expect(queue.connect(guardian).setPaused(pauseRequests, false)).to.be.reverted;
+      await expect(queue.connect(guardian).setPaused(await queue.PAUSE_FINALIZE(), true)).to.be.reverted;
+      // A GOV pause queued before the GUARDIAN pause landed must not flip the state back (the old toggle did).
+      await queue.connect(gov).setPaused(pauseRequests, true);
+      expect(await queue.paused(pauseRequests)).to.eq(true);
+      await queue.connect(gov).setPaused(pauseRequests, false);
       await expect(queue.connect(alice).requestWithdrawal(parseEther("1"))).to.emit(queue, "WithdrawalRequested");
       await expect(queue.connect(bob).setRedemptionRate(parseEther("1"))).to.be.reverted;
     });
@@ -482,7 +501,7 @@ describe("OldVeth2WithdrawalQueue", () => {
         .withArgs(parseEther("1"), parseEther("5"));
 
       const pauseRequests = await queue.PAUSE_REQUESTS();
-      await queue.connect(gov).togglePause(pauseRequests);
+      await queue.connect(gov).setPaused(pauseRequests, true);
       await expect(queue.connect(alice).requestWithdrawal(parseEther("1"))).to.be.revertedWithCustomError(
         queue,
         "IsPaused",

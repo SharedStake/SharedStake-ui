@@ -99,6 +99,7 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
         uint256 indexed requestId,
         uint256 amount
     );
+    event RequestRepriced(uint256 indexed requestId, uint256 oldEthAmount, uint256 newEthAmount);
     event RedemptionRateUpdated(uint256 oldRate, uint256 newRate);
     event RequestLimitsUpdated(uint256 minWithdrawal, uint256 maxWithdrawal);
     event FinalizeLimitsUpdated(uint256 maxRequestsPerFinalize, uint256 minRequestAge);
@@ -118,6 +119,7 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
     error NotRequestOwner(uint256 requestId, address caller);
     error InvalidRequestLimits(uint256 min, uint256 max);
     error CannotRemoveLastGuardian();
+    error ZeroFinalizeAmount(uint256 requestId);
 
     constructor(address vEth2, uint256 initialRedemptionRate, address gov) {
         if (vEth2 == address(0) || gov == address(0)) revert Errors.ZeroAddress();
@@ -247,7 +249,12 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
         }
 
         uint256 liveAmount = quoteEth(req.vEth2Amount);
-        if (liveAmount < req.ethAmount) req.ethAmount = liveAmount;
+        // Finalizing at 0 would consume the vEth2 for nothing with no way to cancel; fail closed instead.
+        if (liveAmount == 0) revert ZeroFinalizeAmount(id);
+        if (liveAmount < req.ethAmount) {
+            emit RequestRepriced(id, req.ethAmount, liveAmount);
+            req.ethAmount = liveAmount;
+        }
         req.finalized = true;
         pendingVeth2 -= req.vEth2Amount;
         return req.ethAmount;
@@ -349,14 +356,15 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
         emit FinalizeLimitsUpdated(newMaxRequestsPerFinalize, newMinRequestAge);
     }
 
-    function togglePause(uint16 func) external {
-        bool isPaused = paused[func];
-        if (isPaused) {
-            _checkRole(GOV, msg.sender);
-            _unpause(func);
-        } else {
+    /// @notice Set the pause state of `func` explicitly (not a toggle, so a queued GOV pause cannot undo a GUARDIAN pause).
+    /// @dev Unpausing needs GOV. Pausing needs GOV, or GUARDIAN for PAUSE_REQUESTS. Setting the current state is a no-op.
+    function setPaused(uint16 func, bool pause_) external {
+        if (pause_) {
             if (func != PAUSE_REQUESTS || !hasRole(GUARDIAN, msg.sender)) _checkRole(GOV, msg.sender);
-            _pause(func);
+            if (!paused[func]) _pause(func);
+        } else {
+            _checkRole(GOV, msg.sender);
+            if (paused[func]) _unpause(func);
         }
     }
 
