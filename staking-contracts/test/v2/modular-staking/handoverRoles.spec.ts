@@ -5,6 +5,8 @@
  */
 import {deployments, ethers, getNamedAccounts} from "hardhat";
 import {expect} from "chai";
+import hre from "hardhat";
+import {leftoverRoles} from "../../../helpers/roleHandover";
 
 const GOVERNED = [
   "FeeController", "StakingCore", "WithdrawalQueueV2", "OracleAdapterValidator", "StakingRouter",
@@ -75,5 +77,14 @@ describe("post-handover role state (full local deploy fixture)", function () {
       }
       console.log(`    ${label} ${who} still holds: ${left.length ? left.join(", ") : "none"}`);
     }
+  });
+  it("015's leftover scan sees the signer's timelock EXECUTOR/CANCELLER (so its non-local postcondition fails if renounce is skipped)", async () => {
+    // Locally the fixture keeps these two roles on the gov signer on purpose; off local networks 015 renounces them and
+    // its postcondition rejects any leftover that is not allow-listed. This pins the detection half of that guard (N8).
+    const named = await getNamedAccounts();
+    const signer = named.multiSig ?? named.deployer;
+    const left = await leftoverRoles(hre as any, signer);
+    expect(left).to.include("GovernanceTimelock.EXECUTOR_ROLE");
+    expect(left).to.include("GovernanceTimelock.CANCELLER_ROLE");
   });
 });
