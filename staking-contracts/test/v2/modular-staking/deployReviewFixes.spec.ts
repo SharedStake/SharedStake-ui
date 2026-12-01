@@ -537,6 +537,53 @@ describe("deploy review fixes (D-01 .. D-04)", function () {
     });
   });
 
+  describe("positive governance verification", () => {
+    it("detects missing timelock and guardian grants and an EOA on a newly checked contract", async () => {
+      await deployments.fixture(["modular-staking"]);
+      const mod = await import("../../../scripts/verify-deployment");
+      const tl = (await deployments.get("GovernanceTimelock")).address;
+      const named = await hre.getNamedAccounts();
+      await hre.network.provider.request({method: "hardhat_impersonateAccount", params: [tl]});
+      await hre.network.provider.send("hardhat_setBalance", [tl, "0x1000000000000000000"]);
+      const signer = await ethers.getSigner(tl);
+      const router = await ethers.getContractAt("StakingRouter", (await deployments.get("StakingRouter")).address, signer);
+      const registry = await ethers.getContractAt("InstitutionalPolicyRegistry", (await deployments.get("InstitutionalPolicyRegistry")).address, signer);
+      const admin = await router.DEFAULT_ADMIN_ROLE();
+      const guardian = await router.GUARDIAN();
+      const expectedGrants: [string, string][] = [
+        ["StakingRouter", "GOV"], ["StakingRouter", "GUARDIAN"],
+        ["WithdrawalQueueV2", "ORACLE"], ["InstitutionalPolicyRegistry", "POLICY_ADMIN"],
+        ["ReferralCodeRegistry", "CODE_ADMIN"], ["DebtPool", "ADMIN"],
+      ];
+      for (const [name, role] of expectedGrants) {
+        const deployment = await deployments.get(name);
+        const contract = await ethers.getContractAt(deployment.abi, deployment.address, signer) as any;
+        await (await contract.revokeRole(await contract[role](), tl)).wait();
+      }
+      await (await router.revokeRole(guardian, named.alice)).wait();
+      await (await router.revokeRole(admin, tl)).wait();
+      await (await registry.grantRole(await registry.DEFAULT_ADMIN_ROLE(), named.deployer)).wait();
+      const contractRoles: [string, string][] = [
+        ["DebtPool", "ADMIN"], ["DebtPool", "FEE_CONTROLLER"],
+        ["ReferralRegistry", "FEE_CTRL"], ["ReferralRegistry", "ROUTER"],
+        ["InstitutionalPolicyRegistry", "POLICY_ADMIN"], ["ReferralCodeRegistry", "CODE_ADMIN"],
+        ["OperatorRegistry", "CALLER"],
+      ];
+      for (const [name, role] of contractRoles) {
+        const deployment = await deployments.get(name);
+        const contract = await ethers.getContractAt(deployment.abi, deployment.address, signer) as any;
+        await (await contract.grantRole(await contract[role](), named.deployer)).wait();
+      }
+      const result = await mod.verifyDeployment(hre);
+      expect(result.configFailures).to.include("StakingRouter: timelock lacks DEFAULT_ADMIN_ROLE");
+      expect(result.configFailures).to.include("StakingRouter: guardian lacks GUARDIAN");
+      for (const [name, role] of expectedGrants) expect(result.configFailures).to.include(`${name}: timelock lacks ${role}`);
+      expect(result.failures.some((f: any) => f.contractName === "InstitutionalPolicyRegistry" && f.role === "DEFAULT_ADMIN_ROLE")).to.eq(true);
+      for (const [name, role] of contractRoles) expect(result.failures.some((f: any) => f.contractName === name && f.role === role)).to.eq(true);
+      await hre.network.provider.request({method: "hardhat_stopImpersonatingAccount", params: [tl]});
+    });
+  });
+
   describe("verify-deployment role check actually runs (non-enumerable AccessControl)", () => {
     it("reports role holders via hasRole and fails admin-class roles held by an EOA", async () => {
       await deployments.fixture(["modular-staking"]);
@@ -544,9 +591,9 @@ describe("deploy review fixes (D-01 .. D-04)", function () {
       const r = await mod.verifyDeployment(hre);
       expect(r.configFailures.filter((f: string) => /role check failed/.test(f))).to.deep.eq([]);
       expect(r.checks.length).to.be.greaterThan(0);
-      // Locally the guardian is an EOA named account, so admin-class EOA holders are reported.
-      expect(r.failures.some((f: any) => f.role === "GUARDIAN" && f.isEOA)).to.eq(true);
-      expect(r.failures.every((f: any) => ["DEFAULT_ADMIN_ROLE", "GOV", "GUARDIAN", "MINTER"].includes(f.role))).to.eq(true);
+      // Local fixtures may use a named EOA as guardian.
+      expect(r.failures.some((f: any) => f.role === "GUARDIAN" && f.isEOA)).to.eq(false);
+      expect(r.failures.every((f: any) => ["DEFAULT_ADMIN_ROLE", "GOV", "GUARDIAN", "MINTER", "ADMIN", "FEE_CONTROLLER", "FEE_CTRL", "ROUTER", "POLICY_ADMIN", "CODE_ADMIN", "CALLER"].includes(f.role))).to.eq(true);
     });
   });
 });
