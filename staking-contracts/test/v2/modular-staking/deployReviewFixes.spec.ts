@@ -225,10 +225,13 @@ describe("deploy review fixes (D-01 .. D-04)", function () {
       const moduleId = ethers.keccak256(ethers.toUtf8Bytes("SOLO_VALIDATOR_1"));
 
       process.env.V2_BOOTSTRAP_SEED_ETH = "0.0001";
+      expect(await deployments.getOrNull("ValidatorModule")).to.not.exist;
       await expect(deploy008(hre)).to.be.rejectedWith(/MIN_BOOTSTRAP|below/i);
 
       const [registeredAddr] = await router.modules(moduleId);
       expect(registeredAddr).to.eq(ZeroAddress);
+      // The seed is validated before the proxy is deployed: a rejected run leaves no ValidatorModule behind.
+      expect(await deployments.getOrNull("ValidatorModule")).to.not.exist;
     });
 
     it("pauses the module via try/finally when dark-launch pause is requested and seed reverts", async () => {
