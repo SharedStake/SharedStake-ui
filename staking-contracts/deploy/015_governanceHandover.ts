@@ -2,13 +2,7 @@ import {DeployFunction} from "hardhat-deploy/types";
 import Ship from "../utils/ship";
 import {StToken__factory} from "../types";
 import {waitForMined} from "../helpers/moduleDeployment";
-import {isAddress} from "ethers";
-
-function requiredEnvAddress(keys: string[], what: string): string {
-  const v = keys.map(k => process.env[k]?.trim()).find(Boolean);
-  if (!v || !isAddress(v)) throw new Error(`${what} required on non-local networks. Set one of: ${keys.join(", ")}`);
-  return v;
-}
+import {envValue, preflightEnv, validateGuardian} from "../helpers/roleHandover";
 
 const ACCESS_CONTROL_ABI = [
   "function DEFAULT_ADMIN_ROLE() view returns (bytes32)",
@@ -55,6 +49,9 @@ const func: DeployFunction = async hre => {
   const {accounts, address} = ship;
   const isLocal = hre.network.tags.hardhat || hre.network.name === "localhost";
 
+  // Preflight: all env must be valid before any transaction on non-local networks.
+  const envAddrs = isLocal ? undefined : preflightEnv();
+
   const timelockDeployment = await hre.deployments.getOrNull("GovernanceTimelock");
   if (!timelockDeployment) {
     if (isLocal) {
@@ -69,12 +66,15 @@ const func: DeployFunction = async hre => {
   const gov = govSigner.address;
 
   // Guardian (pause / queue finalize) and keeper (operational hot roles) must be separate from the timelock.
-  const guardian = isLocal
-    ? accounts.alice.address
-    : requiredEnvAddress(["GUARDIAN_MULTISIG", "V2_GUARDIAN_ADDRESS"], "Guardian address");
-  const keeper = isLocal
-    ? accounts.bob.address
-    : requiredEnvAddress(["V2_NODE_OPERATOR_ADDRESS", "NODE_OPERATOR_ADDRESS"], "Node operator keeper address");
+  const keeper = envAddrs ? envAddrs.keeper : accounts.bob.address;
+  const guardian = await validateGuardian({
+    guardian: envAddrs ? envAddrs.guardian : accounts.alice.address,
+    deployer: accounts.deployer.address,
+    timelock,
+    keeper,
+    isLocal,
+    getCode: a => hre.ethers.provider.getCode(a),
+  });
   const sameAddr = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
   console.log(`  Governance handover target timelock: ${timelock}`);
@@ -164,9 +164,10 @@ const func: DeployFunction = async hre => {
 
   // Deployer should not keep single-submitter oracle roles beyond the configured submitter set.
   if (!isLocal) {
-    const configured = (process.env.V2_ORACLE_SUBMITTER_ADDRESSES ?? process.env.ORACLE_SUBMITTER_ADDRESSES ?? "")
+    const configured = (envValue(["V2_ORACLE_SUBMITTER_ADDRESSES", "ORACLE_SUBMITTER_ADDRESSES"]) ?? "")
       .split(",")
-      .map(a => a.trim().toLowerCase());
+      .map(a => a.trim().toLowerCase())
+      .filter(Boolean);
     if (!configured.includes(accounts.deployer.address.toLowerCase())) {
       for (const name of ["OracleAdapterValidator", "QuorumOracleAdapter"]) {
         const d = await hre.deployments.getOrNull(name);
@@ -190,6 +191,10 @@ const func: DeployFunction = async hre => {
     const signerIsDefaultAdmin = await contract.hasRole(defaultAdminRole, gov);
 
     if (!signerIsDefaultAdmin) {
+      if (await contract.hasRole(defaultAdminRole, timelock)) {
+        console.log(`  ${deploymentName}: already handed over to timelock; skipping (idempotent re-run).`);
+        continue;
+      }
       if (isLocal) {
         console.log(
           `  ${deploymentName}: signer lacks DEFAULT_ADMIN_ROLE; skipping immediate migration on local network.`,

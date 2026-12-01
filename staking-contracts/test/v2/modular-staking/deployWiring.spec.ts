@@ -79,4 +79,48 @@ describe("modular-staking deploy wiring", () => {
     expect(await has("StakingCore", "NODE_OPERATOR", named.bob)).to.eq(true);
     expect(await has("OperatorRegistry", "CALLER", addr.ValidatorModule)).to.eq(true);
   });
+
+  it("deployer holds no privileged role on the timelock", async () => {
+    const tl = await ethers.getContractAt(
+      [
+        "function hasRole(bytes32,address) view returns (bool)",
+        "function TIMELOCK_ADMIN_ROLE() view returns (bytes32)",
+        "function PROPOSER_ROLE() view returns (bytes32)",
+        "function EXECUTOR_ROLE() view returns (bytes32)",
+        "function CANCELLER_ROLE() view returns (bytes32)",
+      ],
+      timelock,
+    );
+    for (const r of ["TIMELOCK_ADMIN_ROLE", "PROPOSER_ROLE", "EXECUTOR_ROLE", "CANCELLER_ROLE"]) {
+      expect(await tl.hasRole(await (tl as any)[r](), named.deployer), r).to.eq(false);
+    }
+    expect(await tl.hasRole(ethers.ZeroHash, named.deployer)).to.eq(false);
+    expect(await tl.hasRole(await tl.TIMELOCK_ADMIN_ROLE(), timelock)).to.eq(true);
+  });
+
+  it("deployer holds no role on any deployed AccessControl contract", async () => {
+    const all = await deployments.all();
+    let checked = 0;
+    for (const [name, d] of Object.entries(all)) {
+      const fns = (d.abi as any[]).filter(
+        f =>
+          f.type === "function" &&
+          f.stateMutability === "view" &&
+          f.inputs.length === 0 &&
+          f.outputs?.length === 1 &&
+          f.outputs[0].type === "bytes32" &&
+          /^[A-Z][A-Z0-9_]*$/.test(f.name),
+      );
+      if (!(d.abi as any[]).some(f => f.name === "hasRole")) continue;
+      const c = await ethers.getContractAt(d.abi as any, d.address);
+      expect(await c.hasRole(ethers.ZeroHash, named.deployer), `${name}.DEFAULT_ADMIN`).to.eq(false);
+      for (const f of fns) {
+        // Local fixture: deployer is the sole oracle submitter and the contract refuses removing the last one.
+        if (f.name === "SUBMITTER" && /Oracle/.test(name)) continue;
+        expect(await c.hasRole(await (c as any)[f.name](), named.deployer), `${name}.${f.name}`).to.eq(false);
+      }
+      checked++;
+    }
+    expect(checked).to.be.greaterThan(8);
+  });
 });

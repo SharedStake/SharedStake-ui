@@ -20,9 +20,6 @@ const func: DeployFunction = async hre => {
   const gov = await resolveGovernanceAddress(hre, ship);
   const admin = gov; // Same as gov initially; GOV role gates createDistribution
 
-  const feeControllerDeployment = await ship.get(FeeController__factory);
-  const feeControllerAddress = feeControllerDeployment.address;
-
   // StakingRouter is the caller of receiveStETHAndUnwrap, so it holds FEE_CONTROLLER.
   const stakingRouterDeployment = await ship.get(StakingRouter__factory);
 

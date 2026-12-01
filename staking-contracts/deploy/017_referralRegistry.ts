@@ -68,4 +68,4 @@ const func: DeployFunction = async hre => {
 
 export default func;
 func.tags = ["modular-staking", "referralRegistry"];
-func.dependencies = ["stakingCore", "stakingRouter", "feeController", "stToken"];
+func.dependencies = ["stakingCore", "staking-router", "feeController", "stToken"];
