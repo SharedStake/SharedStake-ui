@@ -326,6 +326,35 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       await c.assertI1();
     });
 
+    it("a gain between request and finalize does not raise the payout above the request-time cap", async () => {
+      const c: Ctx = await setupAccounting();
+      const base = c.seedPooled;
+      await c.submit(c.a, E("50"));
+      await c.submit(c.b, E("50") - base);
+      await c.deposit32(1);
+      await c.report(1, E("32"), 0n);
+      const ids = await c.queue.connect(c.a).requestWithdrawals.staticCall([E("50")], c.a.address);
+      await c.queue.connect(c.a).requestWithdrawals([E("50")], c.a.address);
+      await c.report(1, E("33"), 0n); // +1 ETH CL gain (within the 10% cap), pooled 101
+      expect(await c.pooled()).to.eq(E("101"));
+      await c.vm.connect(c.stranger).fundWithdrawals(ethers.MaxUint256);
+      await c.queue.connect(c.gov).finalize(ids[0]);
+      const before = await ethers.provider.getBalance(c.recipient.address);
+      await c.queue.connect(c.a).claimWithdrawal(ids[0], c.recipient.address);
+      expect((await ethers.provider.getBalance(c.recipient.address)) - before).to.eq(E("50")); // not 50.5
+      await c.assertI1();
+    });
+
+    it("after the full deploy no StakingCore, module or named account holds StToken MINTER", async () => {
+      const c: Ctx = await setupAccounting();
+      const {deployments: d, getNamedAccounts} = await import("hardhat");
+      const st = await ethers.getContractAt("StToken", (await d.get("StToken")).address);
+      const MINTER = await st.MINTER();
+      const others = [(await d.get("StakingCore")).address, c.vmAddr, ...Object.values(await getNamedAccounts())];
+      for (const a of others) expect(await st.hasRole(MINTER, a), a).to.eq(false);
+      expect(await st.hasRole(MINTER, c.routerAddr)).to.eq(true);
+    });
+
     it("the queue request pause really blocks requests; GOV clearing restores them", async () => {
       const c: Ctx = await setupAccounting();
       const q: any = await ethers.getContractAt(
