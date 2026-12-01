@@ -1,14 +1,13 @@
 import {DeployFunction} from "hardhat-deploy/types";
 import Ship from "../utils/ship";
 import {MigrationHelper__factory, StakingRouter__factory} from "../types";
-import {resolveGovernanceAddress} from "../helpers/governance";
 
 /**
  * Deploys the non-custodial migration signal helper for future router migrations.
  *
  * Constructor args:
  *   oldRouter - current StakingRouter deployment
- *   gov       - governance/multisig/DAO executor address
+ *   gov       - GovernanceTimelock (deployed in 014), so the deploy key / signer holds no GOV
  */
 const func: DeployFunction = async hre => {
   const ship = await Ship.init(hre);
@@ -19,7 +18,7 @@ const func: DeployFunction = async hre => {
     throw new Error("StakingRouter not deployed — run staking-router deployment first");
   }
 
-  const gov = await resolveGovernanceAddress(hre, ship);
+  const gov = (await hre.deployments.get("GovernanceTimelock")).address;
 
   await deploy(MigrationHelper__factory, {
     from: accounts.deployer,

@@ -1,4 +1,6 @@
-import {ethers, deployments, getNamedAccounts} from "hardhat";
+import hre, {ethers, deployments, getNamedAccounts} from "hardhat";
+import {spawnSync} from "child_process";
+import {leftoverRoles} from "../../../helpers/roleHandover";
 import {expect} from "chai";
 
 const id = (s: string) => ethers.keccak256(ethers.toUtf8Bytes(s));
@@ -98,29 +100,45 @@ describe("modular-staking deploy wiring", () => {
     expect(await tl.hasRole(await tl.TIMELOCK_ADMIN_ROLE(), timelock)).to.eq(true);
   });
 
-  it("deployer holds no role on any deployed AccessControl contract", async () => {
-    const all = await deployments.all();
-    let checked = 0;
-    for (const [name, d] of Object.entries(all)) {
-      const fns = (d.abi as any[]).filter(
-        f =>
-          f.type === "function" &&
-          f.stateMutability === "view" &&
-          f.inputs.length === 0 &&
-          f.outputs?.length === 1 &&
-          f.outputs[0].type === "bytes32" &&
-          /^[A-Z][A-Z0-9_]*$/.test(f.name),
-      );
-      if (!(d.abi as any[]).some(f => f.name === "hasRole")) continue;
-      const c = await ethers.getContractAt(d.abi as any, d.address);
-      expect(await c.hasRole(ethers.ZeroHash, named.deployer), `${name}.DEFAULT_ADMIN`).to.eq(false);
-      for (const f of fns) {
-        // Local fixture: deployer is the sole oracle submitter and the contract refuses removing the last one.
-        if (f.name === "SUBMITTER" && /Oracle/.test(name)) continue;
-        expect(await c.hasRole(await (c as any)[f.name](), named.deployer), `${name}.${f.name}`).to.eq(false);
-      }
-      checked++;
-    }
-    expect(checked).to.be.greaterThan(8);
+  // Explicit allowlists. Local fixture exceptions: the deployer is the sole oracle submitter and the adapters refuse
+  // removing the last one (CannotRemoveLastSubmitter); the local signer keeps timelock EXECUTOR/CANCELLER for tests.
+  // Non-local networks have no exceptions beyond env-listed submitters (see the 015 post-condition).
+  it("sweep: deployer holds only allowlisted leftovers", async () => {
+    const allow = ["OracleAdapterValidator.SUBMITTER", "QuorumOracleAdapter.SUBMITTER"];
+    expect(await leftoverRoles(hre, named.deployer)).to.deep.eq(allow.slice().sort());
+  });
+
+  it("sweep: signer (multiSig) holds only allowlisted leftovers, including getter-only contracts", async () => {
+    const allow = ["GovernanceTimelock.CANCELLER_ROLE", "GovernanceTimelock.EXECUTOR_ROLE"];
+    const left = await leftoverRoles(hre, named.multiSig);
+    expect(left).to.deep.eq(allow);
+    // MigrationHelper GOV() and VoteEscrowV2 gov() are read through their own getters.
+    const mh = await ethers.getContractAt(
+      ["function GOV() view returns (address)"],
+      (await deployments.get("MigrationHelper")).address,
+    );
+    expect(await mh.GOV()).to.eq(timelock);
+    const ve = await ethers.getContractAt(
+      ["function gov() view returns (address)"],
+      (await deployments.get("VoteEscrowV2")).address,
+    );
+    expect(await ve.gov()).to.eq(timelock);
+  });
+
+  it("guardian holds timelock CANCELLER", async () => {
+    const tl = await ethers.getContractAt(ABI, timelock);
+    expect(await tl.hasRole(id("CANCELLER_ROLE"), named.alice)).to.eq(true);
+  });
+
+  it("single-key topology (localhost-like): fixture deploys, falls back to fixed guardian/keeper", function () {
+    this.timeout(600000);
+    const r = spawnSync("npx", ["hardhat", "deploy", "--network", "hardhat", "--tags", "modular-staking"], {
+      env: {...process.env, DEPLOY_SINGLE_KEY: "1"},
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const out = `${r.stdout}\n${r.stderr}`;
+    expect(r.status, out.slice(-3000)).to.eq(0);
+    expect(out).to.match(/Post-condition verified/);
   });
 });

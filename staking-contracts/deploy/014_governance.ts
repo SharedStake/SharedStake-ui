@@ -9,6 +9,7 @@ import {
 import {resolveGovernanceAddress} from "../helpers/governance";
 import {isAddress, ZeroAddress} from "ethers";
 import {waitForMined} from "../helpers/moduleDeployment";
+import {resolveHandoverParties} from "../helpers/roleHandover";
 
 const SGT_ADDRESS_ENV_KEYS = ["V2_SGT_ADDRESS"];
 
@@ -122,6 +123,20 @@ const func: DeployFunction = async hre => {
 
   console.log(`  Granting CANCELLER to governance signer (${gov})...`);
   await waitForMined(timelock.connect(accounts.deployer).grantRole(CANCELLER_ROLE, gov));
+
+  // Guardian multisig gets CANCELLER (veto on queued operations). Only the deployer can grant it here:
+  // after the renounce below the timelock is its own admin. 015 renounces the signer's EXECUTOR/CANCELLER.
+  const {guardian} = await resolveHandoverParties({
+    namedGuardian: accounts.alice?.address,
+    namedKeeper: accounts.bob?.address,
+    deployer: accounts.deployer.address,
+    signer: govSigner.address,
+    timelock: timelock.target as string,
+    isLocal: !!isLocal,
+    getCode: a => hre.ethers.provider.getCode(a),
+  });
+  console.log(`  Granting CANCELLER to guardian (${guardian})...`);
+  await waitForMined(timelock.connect(accounts.deployer).grantRole(CANCELLER_ROLE, guardian));
 
   // OZ 4.9 TimelockController: admin role is TIMELOCK_ADMIN_ROLE (DEFAULT_ADMIN_ROLE is not held by anyone).
   console.log("  Renouncing deployer TIMELOCK_ADMIN_ROLE on Timelock...");
