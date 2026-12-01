@@ -9,7 +9,9 @@ const func: DeployFunction = async hre => {
 
   const gov = await resolveGovernanceAddress(hre, ship);
   const treasury = gov; // governance recipient (multisig when configured)
-  const operator = resolveOperatorAddress(hre, gov);
+  // Local networks use a distinct operator so treasury and operator balances can be told apart.
+  const operator =
+    hre.network.tags.hardhat || hre.network.name === "localhost" ? accounts.alice.address : resolveOperatorAddress(hre, gov);
   const referralRegistry = hre.ethers.ZeroAddress; // no referral registry on local
   const debtPool = hre.ethers.ZeroAddress; // bootstrapped here; deploy/018_debtPool rewires after DebtPool deployment
   const feeBps = 1000; // 10% total protocol fee

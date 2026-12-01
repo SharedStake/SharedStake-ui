@@ -67,6 +67,12 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     // ── Pause IDs ─────────────────────────────────────────────────────────────
     uint16 public constant PAUSE_SUBMIT = 0;
 
+    /// @notice Minimum size of the very first mint into an empty share supply.
+    uint256 public constant MIN_BOOTSTRAP = 1e15;
+    /// @notice Shares carved out of the first mint and parked at the dead address.
+    uint256 public constant DEAD_SHARES = 1e9;
+    address public constant DEAD_ADDRESS = 0x000000000000000000000000000000000000dEaD;
+
     // ── State (was immutables) ────────────────────────────────────────────────
     StToken public ST_TOKEN;
 
@@ -399,7 +405,7 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         // before ETH is forwarded to the module. Combined with nonReentrant this ensures
         // state is consistent even if the module's receiveDeposit makes a re-entrant call.
         _enforceGlobalCap(currentPooled + amount);
-        ST_TOKEN.mintShares(user, sharesAmount);
+        _mintWithBootstrap(user, sharesAmount, currentShares);
         _recordReferral(user, referral, amount, sharesAmount);
 
         // Interaction last: forward ETH to the module after all state changes are committed.
@@ -530,7 +536,7 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         if (shares == 0) revert Errors.InvalidAmount();
 
         _enforceGlobalCap(currentPooled + ethEquiv);
-        ST_TOKEN.mintShares(recipient, shares);
+        _mintWithBootstrap(recipient, shares, currentShares);
         moduleAccountedEth[moduleId] = currentModuleEth;
 
         emit LSTWrapped(moduleId, recipient, ethEquiv, shares);
@@ -623,12 +629,13 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
             return (0, 0);
         }
 
-        uint256 referredEth = IReferralRegistry(referralRegistry).totalReferredEth();
-        if (referredEth == 0) {
+        try IReferralRegistry(referralRegistry).totalReferredEth() returns (uint256 referredEth) {
+            if (referredEth == 0) return (referralShares, 0);
+            return (0, referralShares);
+        } catch {
+            // Broken registry: the referral portion goes to treasury.
             return (referralShares, 0);
         }
-
-        return (0, referralShares);
     }
 
     function _mintFeeShares(
@@ -643,7 +650,25 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         if (operatorShares > 0) ST_TOKEN.mintShares(operator, operatorShares);
         if (referralRegistry != address(0) && referralShares > 0) {
             ST_TOKEN.mintShares(referralRegistry, referralShares);
-            IReferralRegistry(referralRegistry).depositReferralFeeShares(referralShares);
+            try IReferralRegistry(referralRegistry).depositReferralFeeShares(referralShares) {
+                // delivered
+            } catch {
+                // Undo the mint to the registry and give the same shares to treasury (conserved, not doubled).
+                ST_TOKEN.burnShares(referralRegistry, referralShares);
+                ST_TOKEN.mintShares(treasury, referralShares);
+            }
+        }
+    }
+
+    /// @dev Mints `shares` to `to`. On the first mint into an empty supply, requires a minimum
+    ///      amount and carves DEAD_SHARES out of it (rate stays 1.0, totalShares == amount).
+    function _mintWithBootstrap(address to, uint256 shares, uint256 supplyBefore) private {
+        if (supplyBefore == 0) {
+            if (shares < MIN_BOOTSTRAP) revert Errors.InvalidAmount();
+            ST_TOKEN.mintShares(DEAD_ADDRESS, DEAD_SHARES);
+            ST_TOKEN.mintShares(to, shares - DEAD_SHARES);
+        } else {
+            ST_TOKEN.mintShares(to, shares);
         }
     }
 

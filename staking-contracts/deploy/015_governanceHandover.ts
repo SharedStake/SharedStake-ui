@@ -132,6 +132,7 @@ const func: DeployFunction = async hre => {
   // (not DEFAULT_ADMIN) so they are migrated first, while the signer still holds DEFAULT_ADMIN.
   const roleMoves: {name: string; role: string; to: string}[] = [
     {name: "WithdrawalQueueV2", role: "ORACLE", to: timelock},
+    {name: "WithdrawalQueueV2", role: "FINALIZER", to: keeper},
     {name: "InstitutionalPolicyRegistry", role: "POLICY_ADMIN", to: timelock},
     {name: "ReferralCodeRegistry", role: "CODE_ADMIN", to: timelock},
     {name: "ValidatorModule", role: "NODE_OPERATOR", to: keeper},

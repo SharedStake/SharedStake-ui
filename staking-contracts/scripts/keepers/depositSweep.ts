@@ -34,6 +34,8 @@ const VALIDATOR_MODULE_ABI = [
   "function bufferedEther() view returns (uint256)",
   "function DEPOSIT_AMOUNT() view returns (uint256)",
   "function expectedWithdrawalCredentials() view returns (bytes32)",
+  "function absorb() returns (uint256)",
+  "function fundWithdrawals(uint256 maxAmount) returns (uint256)",
   "function depositToBeaconChain(bytes pubkey, bytes withdrawal_credentials, bytes signature, bytes32 deposit_data_root)",
   "function NODE_OPERATOR() view returns (bytes32)",
   "function hasRole(bytes32 role, address account) view returns (bool)",
@@ -106,6 +108,11 @@ export async function sweepOnce(cfg: Config) {
   const wallet = new ethers.Wallet(cfg.privateKey, provider);
   const module = new ethers.Contract(cfg.moduleAddress, VALIDATOR_MODULE_ABI, wallet);
 
+  if (!cfg.dryRun) {
+    // Book stray ETH, then route credited buffer to pending withdrawals before sizing new deposits.
+    await (await module.absorb()).wait();
+    await (await module.fundWithdrawals(ethers.MaxUint256)).wait();
+  }
   const buffered: bigint = await module.bufferedEther();
   const depositAmount: bigint = await module.DEPOSIT_AMOUNT();
   const expectedCreds: string = await module.expectedWithdrawalCredentials();
