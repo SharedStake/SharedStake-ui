@@ -40,6 +40,8 @@ This guide documents the deployment sequence for the SharedStake V2 modular stak
 - `V2_OPERATOR_NFT_SGT_CREDIT`: optional SGT-denominated credit per locked NFT
 - `V2_WRAPPER_SEED_AMOUNT`: optional stToken seed for `StTokenERC4626Wrapper`, default `0.001` on non-local networks. Set to `0` only for an intentionally unseeded wrapper deployment.
 
+`GUARDIAN_MULTISIG` (or `V2_GUARDIAN_ADDRESS`): address that holds GUARDIAN (pause, queue finalize) next to the timelock after handover; required on non-local networks, separate from the 7-day timelock. `V2_NODE_OPERATOR_ADDRESS` is likewise required at handover so NODE_OPERATOR moves from the governance signer to the keeper. On hardhat, named accounts `alice` (guardian) and `bob` (keeper) are used.
+
 ## Deployment Commands
 
 ### Local Deployment
