@@ -1,5 +1,6 @@
 import hre from "hardhat";
 import type {HardhatRuntimeEnvironment} from "hardhat/types";
+import {isEthOnlyLaunch} from "../helpers/moduleDeployment";
 
 /**
  * Post-deployment role assertion script for SharedStake V2 mainnet readiness.
@@ -41,6 +42,16 @@ export async function timelockSignerRoleFailures(
   }
   return out;
 }
+
+/** Deployments every V3 launch must have; GovernanceTimelock is also required off local networks. */
+export const REQUIRED_DEPLOYMENTS = [
+  "StToken",
+  "StakingRouter",
+  "ValidatorModule",
+  "WithdrawalQueueV2",
+  "OracleAdapterValidator",
+  "FeeController",
+];
 
 export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = hre): Promise<{
   checks: RoleCheck[];
@@ -124,9 +135,16 @@ export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = 
         failures.push(check);
       }
     } catch (error) {
-      console.log(`  Skipping ${contractName}.${roleName}: ${error}`);
+      configFailures.push(`${contractName}.${roleName}: could not read holder (${error})`);
     }
   };
+
+  // A missing core deployment must fail, not pass with nothing checked.
+  const isLocalNetwork = hreInstance.network.tags?.hardhat || hreInstance.network.name === "localhost";
+  const required = [...REQUIRED_DEPLOYMENTS, ...(isLocalNetwork ? [] : ["GovernanceTimelock"])];
+  for (const name of required) {
+    if (!deployments[name]?.address) configFailures.push(`required deployment missing: ${name}`);
+  }
 
   // Check all deployed contracts
   for (const [name, deployment] of Object.entries(deployments)) {
@@ -176,7 +194,7 @@ export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = 
     }
 
     // OracleAdapter roles
-    if (name === "OracleAdapter") {
+    if (name === "OracleAdapter" || name === "OracleAdapterValidator") {
       await checkRole(name, address, "DEFAULT_ADMIN_ROLE", "DEFAULT_ADMIN_ROLE");
       await checkRole(name, address, "GOV", "GOV");
       await checkRole(name, address, "SUBMITTER", "SUBMITTER");
@@ -286,15 +304,14 @@ export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = 
 
   // Bootstrap signer must not keep timelock EXECUTOR/CANCELLER after handover (015 renounces them on non-local
   // networks only, so this is enforced off local networks).
-  const isLocalNet = hreInstance.network.tags?.hardhat || hreInstance.network.name === "localhost";
-  if (!isLocalNet && deployments.GovernanceTimelock?.address) {
+  if (!isLocalNetwork && deployments.GovernanceTimelock?.address) {
     const eoas: string[] = [];
     for (const a of candidates) if (await isEOA(a)) eoas.push(a);
     configFailures.push(...(await timelockSignerRoleFailures(hreInstance, deployments.GovernanceTimelock.address, eoas)));
   }
 
   // ETH-only launch profile: no LST module may be deployed or registered.
-  if (["1", "true", "yes"].includes((process.env.V2_ETH_ONLY ?? "").trim().toLowerCase())) {
+  if (isEthOnlyLaunch()) {
     if (deployments.LSTWrapModule?.address) {
       configFailures.push(`V2_ETH_ONLY: LSTWrapModule is deployed at ${deployments.LSTWrapModule.address}`);
     }
@@ -337,7 +354,7 @@ async function main() {
     process.exit(1);
   } else {
     console.log("✅ PASS: All privileged roles are held by contracts.\n");
-    console.log("Deployment is safe for mainnet use.\n");
+    console.log(`Checked: required deployments, ${checks.length} named role holders, wiring and launch profile.\n`);
   }
 }
 

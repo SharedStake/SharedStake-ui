@@ -272,6 +272,64 @@ describe("deploy review fixes (D-01 .. D-04)", function () {
       expect(modInfo.addr).to.eq(moduleAddr);
       expect(modInfo.paused).to.eq(true);
     });
+
+    it("pauses the module when a post-registration step other than the seed fails (setDefaultModule)", async () => {
+      const ship = await Ship.init(hre);
+      const router = await ship.connect(StakingRouter__factory);
+      const govSigner = ship.accounts.multiSig ?? ship.accounts.deployer;
+      const {contract: beaconDeposit} = await ship.deploy(MockBeaconDeposit__factory, {
+        from: ship.accounts.deployer,
+        log: false,
+      });
+      const moduleId = ethers.keccak256(ethers.toUtf8Bytes("TEST_DEFAULT_FAIL_PAUSE_MODULE"));
+      const Factory = await ethers.getContractFactory("ValidatorModule", ship.accounts.deployer);
+      const proxy = await hre.upgrades.deployProxy(
+        Factory,
+        [router.target, moduleId, govSigner.address, beaconDeposit.target],
+        {kind: "uups", initializer: "initialize"},
+      );
+      await proxy.waitForDeployment();
+      const moduleAddr = await proxy.getAddress();
+      const validatorModule = ValidatorModule__factory.connect(moduleAddr, ship.accounts.deployer);
+      await router
+        .connect(govSigner)
+        .setModuleCodeHashAllowed(await validatorModule.moduleType(), await validatorModule.implementationCodeHash(), true);
+
+      // Router whose setDefaultModule fails after registration has been mined (e.g. the signer runs out of gas money).
+      const passThrough = (target: any, override: (p: PropertyKey) => any) =>
+        new Proxy(target, {
+          get(t, p) {
+            const o = override(p);
+            if (o !== undefined) return o;
+            const v = t[p];
+            return typeof v === "function" ? v.bind(t) : v;
+          },
+        });
+      const faultyRouter = passThrough(router, p =>
+        p === "connect"
+          ? (signer: any) =>
+              passThrough(router.connect(signer), q =>
+                q === "setDefaultModule"
+                  ? async () => {
+                      throw new Error("simulated setDefaultModule failure");
+                    }
+                  : undefined,
+              )
+          : undefined,
+      );
+
+      await expect(
+        registerOrUpdateModule(faultyRouter, govSigner, moduleId, moduleAddr, 0n, "ValidatorModule", {
+          setDefault: true,
+          pauseAfterRegistration: true,
+          guardianSigner: govSigner,
+        }),
+      ).to.be.rejectedWith(/simulated setDefaultModule failure/);
+
+      const modInfo = await router.modules(moduleId);
+      expect(modInfo.addr).to.eq(moduleAddr);
+      expect(modInfo.paused).to.eq(true);
+    });
   });
 
   describe("D-03: 014_governance idempotency after timelock admin renunciation", () => {
@@ -372,6 +430,22 @@ describe("deploy review fixes (D-01 .. D-04)", function () {
       const ok = await mod.verifyDeployment(hre);
       expect(ok.configFailures).to.deep.eq([]);
 
+      // 009 saves the adapter under the alias OracleAdapterValidator; a named EOA holding its GOV must be caught.
+      {
+        const tl = (await deployments.get("GovernanceTimelock")).address;
+        const adapter = await ethers.getContractAt("AccessControl", (await deployments.get("OracleAdapterValidator")).address);
+        const {deployer} = await hre.getNamedAccounts();
+        const GOV = ethers.keccak256(ethers.toUtf8Bytes("GOV"));
+        await hre.network.provider.request({method: "hardhat_impersonateAccount", params: [tl]});
+        await hre.network.provider.request({method: "hardhat_setBalance", params: [tl, "0xDE0B6B3A7640000"]});
+        const tlSigner = await ethers.getSigner(tl);
+        await (await adapter.connect(tlSigner).grantRole(GOV, deployer)).wait();
+        const leaked = await mod.verifyDeployment(hre);
+        expect(leaked.failures.some((f: any) => f.contractName === "OracleAdapterValidator" && f.role === "GOV")).to.eq(true);
+        await (await adapter.connect(tlSigner).revokeRole(GOV, deployer)).wait();
+        await hre.network.provider.request({method: "hardhat_stopImpersonatingAccount", params: [tl]});
+      }
+
       // Clear FeeController.debtPool via timelock impersonation and verify failure is detected.
       const timelockAddr = (await deployments.get("GovernanceTimelock")).address;
       const feeControllerAddr = (await deployments.get("FeeController")).address;
@@ -387,13 +461,15 @@ describe("deploy review fixes (D-01 .. D-04)", function () {
       const broken = await mod.verifyDeployment(hre);
       expect(broken.configFailures.some((f: string) => /FeeController\.debtPool/.test(f))).to.eq(true);
 
-      // Also verify CLI execution does not crash on ethers.getDeployments.
+      // CLI on a fresh network (no deployments) runs without crashing and FAILS: an empty manifest is not a safe deployment.
       const cli = spawnSync("npx", ["hardhat", "run", "scripts/verify-deployment.ts"], {
         cwd: path.resolve(__dirname, "../../.."),
         encoding: "utf8",
         env: {...process.env, REPORT_GAS: "false"},
       });
-      expect(cli.status, `${cli.stdout}\n${cli.stderr}`).to.eq(0);
+      expect(cli.status, `${cli.stdout}\n${cli.stderr}`).to.eq(1);
+      expect(cli.stderr).to.include("required deployment missing: StakingRouter");
+      expect(`${cli.stdout}${cli.stderr}`).to.not.include("getDeployments");
     });
   });
 
@@ -413,6 +489,11 @@ describe("deploy review fixes (D-01 .. D-04)", function () {
       expect(isEthOnlyLaunch()).to.eq(true);
       process.env.V2_ETH_ONLY = "0";
       expect(isEthOnlyLaunch()).to.eq(false);
+      process.env.V2_ETH_ONLY = "on";
+      expect(isEthOnlyLaunch()).to.eq(true);
+      // A typo must not fail open into deploying the stETH module.
+      process.env.V2_ETH_ONLY = "ture";
+      expect(() => isEthOnlyLaunch()).to.throw(/Invalid V2_ETH_ONLY/);
     });
 
     it("010 deploys nothing under V2_ETH_ONLY even when stETH and feed are configured", async () => {
