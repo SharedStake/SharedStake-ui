@@ -207,10 +207,14 @@ contract ValidatorModule is Initializable, UUPSUpgradeable, AccessControlUpgrade
             revert BeaconValidatorCountNotMonotonic(appearedValidators, _beaconValidators);
         }
         // Appeared validators cannot exceed deposits that can still appear.
-        uint256 maxAppeared = _depositedValidatorCount - _writtenOff;
-        if (appearedValidators > maxAppeared) {
-            revert BeaconValidatorCountSanityFailed(appearedValidators, maxAppeared);
+        if (appearedValidators > _depositedValidatorCount) {
+            revert BeaconValidatorCountSanityFailed(appearedValidators, _depositedValidatorCount);
         }
+        // A written-off deposit that appeared after all: shrink the write-off (gain flows through the cap).
+        if (appearedValidators + _writtenOff > _depositedValidatorCount) {
+            _writtenOff = _depositedValidatorCount - appearedValidators;
+        }
+        uint256 maxAppeared = _depositedValidatorCount - _writtenOff;
         // Balance cap per appeared validator (also bounds the first report); none appeared => zero.
         uint256 maxPlausible = appearedValidators * 48 ether;
         if (clBalance > maxPlausible) revert BeaconBalanceSanityFailed(clBalance, maxPlausible);

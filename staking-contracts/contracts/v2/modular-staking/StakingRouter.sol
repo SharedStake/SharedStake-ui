@@ -424,7 +424,9 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     ///      `creditable` is absorbed module ETH the oracle's cumulative figure lets us credit.
     ///      Gains (CL + credited) above `maxDeltaBps` of the baseline defer the surplus credit
     ///      (carry stays uncredited at the module); a CL-only excess reverts. Net losses above
-    ///      `maxLossBps` need a live GUARDIAN override, which is consumed.
+    ///      `maxLossBps` need a live GUARDIAN override. Any accepted loss report clears the override.
+    ///      The loss cap is per report (adapters enforce the minimum report interval); the adapters'
+    ///      `maxSlashBps` is no longer used.
     function reportModuleBeaconBalance(
         bytes32 moduleId,
         uint256 newTarget,
@@ -481,9 +483,9 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
                 if (o.expiry < block.timestamp || o.maxLoss < netLoss) {
                     revert NetLossExceedsCap(moduleId, netLoss, lossCap);
                 }
-                delete lossOverride[moduleId];
                 emit LossOverrideConsumed(moduleId, netLoss);
             }
+            delete lossOverride[moduleId];
             if (currentPooled <= netLoss) {
                 emit PoolInsolvent(moduleId, netLoss, currentPooled);
                 ST_TOKEN.setTotalPooledEther(0);
@@ -1212,8 +1214,8 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         }
     }
 
-    /// @notice Smallest `moduleReportRefTime` over registered, active, unpaused validator modules
-    ///         that hold beacon exposure. The queue only finalizes requests made before this time.
+    /// @notice Smallest `moduleReportRefTime` over registered validator modules that hold
+    ///         beacon exposure or have reported (paused or inactive modules stay in the min). The queue only finalizes requests made before this time.
     /// @dev A module that never deposited and never reported (baseline 0, ref time 0) has no
     ///      exposure and is skipped; any exposed module that never reported yields 0 (blocks).
     ///      With no exposed module the gate is open (type(uint256).max).
@@ -1221,8 +1223,6 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         minRef = type(uint256).max;
         for (uint256 i; i < _validatorModuleIds.length; ++i) {
             bytes32 id = _validatorModuleIds[i];
-            ModuleInfo storage m = _modules[id];
-            if (!m.active || m.paused) continue;
             uint256 ref = moduleReportRefTime[id];
             if (ref == 0 && moduleBeaconBalance[id] == 0) continue;
             if (ref < minRef) minRef = ref;
