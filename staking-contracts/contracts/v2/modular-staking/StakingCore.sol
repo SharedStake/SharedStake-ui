@@ -199,6 +199,21 @@ contract StakingCore is AccessControl, ReentrancyGuard, GranularPause {
         uint256 newBeaconValidators,
         uint256 newBeaconBalance
     ) external nonReentrant onlyRole(ORACLE) {
+        _reportBeacon(newBeaconValidators, newBeaconBalance);
+    }
+
+    /// @notice `IReportable` entry point. The standalone core has no module-side exit accounting, so
+    ///         `cumulativeReceived` and `refTimestamp` are accepted and ignored; behaviour is unchanged.
+    function reportBeacon(
+        uint256 newBeaconValidators,
+        uint256 newBeaconBalance,
+        uint256, // cumulativeReceived
+        uint256 // refTimestamp
+    ) external nonReentrant onlyRole(ORACLE) {
+        _reportBeacon(newBeaconValidators, newBeaconBalance);
+    }
+
+    function _reportBeacon(uint256 newBeaconValidators, uint256 newBeaconBalance) internal {
         if (routerMode) revert RouterModeDisabled();
         if (newBeaconValidators == 0 && newBeaconBalance != 0) {
             revert InvalidBeaconReportTuple(newBeaconValidators, newBeaconBalance);

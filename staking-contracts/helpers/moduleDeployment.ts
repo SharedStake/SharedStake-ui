@@ -262,28 +262,15 @@ export async function resolveBeaconDeposit(hre: HardhatRuntimeEnvironment, ship:
 // ── Withdrawal credentials ─────────────────────────────────────────────────────
 
 /**
- * Set expectedWithdrawalCredentials on a ValidatorModule / DVTModule.
- * Encodes the withdrawal queue address as ETH2 withdrawal credentials:
- *   0x01 00...00 <20-byte address>  (type 1 / BLS-to-execution-change format)
- *
- * Idempotent — skips if already set correctly.
- * Skipped on local networks (credentials are validated per-deposit; mocks accept any value).
+ * Assert a ValidatorModule / DVTModule derives its withdrawal credentials from its own address.
+ * Credentials are no longer configurable: 0x01 + 11 zero bytes + module address, so exit and skim
+ * proceeds always land on the module that accounts for them.
  */
-export async function wireWithdrawalCredentials(
-  module: any,
-  govSigner: SignerWithAddress,
-  withdrawalQueueAddress: string,
-): Promise<void> {
-  // Encode: 0x01 + 11 zero bytes + 20-byte address → 32 bytes total
-  const addrHex = withdrawalQueueAddress.replace(/^0x/i, "").toLowerCase().padStart(40, "0");
-  const credentials = `0x010000000000000000000000${addrHex}` as `0x${string}`;
-
+export async function assertDerivedWithdrawalCredentials(module: any): Promise<void> {
+  const moduleAddress = (await module.getAddress()).replace(/^0x/i, "").toLowerCase();
+  const expected = `0x010000000000000000000000${moduleAddress}`;
   const current: string = await module.expectedWithdrawalCredentials();
-  if (current.toLowerCase() === credentials.toLowerCase()) {
-    console.log(`  Withdrawal credentials already wired on ${module.target}`);
-    return;
+  if (current.toLowerCase() !== expected) {
+    throw new Error(`Module ${moduleAddress} withdrawal credentials ${current} != derived ${expected}`);
   }
-
-  console.log(`  Setting withdrawal credentials → ${credentials} on ${module.target}...`);
-  await waitForMined(module.connect(govSigner).setExpectedWithdrawalCredentials(credentials));
 }

@@ -218,6 +218,18 @@ async function main() {
     }
   }
 
+  // Withdrawal credentials are derived from the module address; assert nothing else is in effect.
+  for (const moduleName of ["ValidatorModule", "DVTModule"]) {
+    const moduleDeployment = deployments[moduleName];
+    if (!moduleDeployment?.address) continue;
+    const mod = await ethers.getContractAt(moduleName, moduleDeployment.address);
+    const expected = `0x010000000000000000000000${moduleDeployment.address.replace(/^0x/i, "").toLowerCase()}`;
+    const creds: string = await mod.expectedWithdrawalCredentials();
+    if (creds.toLowerCase() !== expected) {
+      configFailures.push(`${moduleName}.expectedWithdrawalCredentials is ${creds}; expected derived ${expected}`);
+    }
+  }
+
   console.log(`\nChecked ${checks.length} role assignments.\n`);
 
   if (failures.length > 0 || configFailures.length > 0) {

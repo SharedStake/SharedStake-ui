@@ -92,6 +92,7 @@ describe("SharedStake V2 E2E", () => {
     await oracleAdapter.connect(oracleSigner).submitReport(
       1, // 1 validator
       parseEther("10.5"), // beacon balance
+      0, // cumulativeReceived
       now, // beacon slot timestamp (30s in the past)
     );
 
@@ -224,7 +225,7 @@ describe("SharedStake V2 E2E", () => {
     const blk = await ethers.provider.getBlock("latest");
     const staleTimestamp = BigInt(blk!.timestamp) - BigInt(7 * 3600); // 7 hours old
     await expect(
-      oracleAdapter.connect(oracleSigner).submitReport(1, parseEther("10"), staleTimestamp),
+      oracleAdapter.connect(oracleSigner).submitReport(1, parseEther("10"), 0, staleTimestamp),
     ).to.be.revertedWithCustomError(oracleAdapter, "StaleReport");
   });
 });

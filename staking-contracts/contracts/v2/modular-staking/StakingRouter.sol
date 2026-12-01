@@ -29,18 +29,15 @@ interface IDebtPool {
 ///         module or to a caller-specified module. Per-module mint caps prevent
 ///         any single module from breaching its risk budget.
 ///
-/// Accounting invariant:
-///         totalPooledEther == sum_over_modules( module.totalEth() )
-///                          == sum( bufferedEther_i + beaconBalance_i ) for validator modules
-///                          == priceOracle.getEthValue(live LST balance_i) for LST modules
-///         except during a governance-triggered validator exit sweep that precedes the
-///         oracle's beacon-balance decrease; in that window pooled accounting holds
-///         the swept ETH as exit credit until the oracle report consumes it.
-///
-///         The Router stores `moduleBeaconBalance[moduleId]` — the baseline of the
-///         module's beacon side. It is bumped when validator modules call
-///         `notifyBeaconDeposit` (buffered-to-beacon transfer) and used as the
-///         delta baseline when oracle reports arrive.
+/// Accounting invariant (exact up to rounding, after every call):
+///         totalPooledEther == sum_validatorModules( bufferedEther_i + moduleBeaconBalance_i )
+///                           + sum_lstModules( moduleAccountedEth_i )
+///                           + withdrawalQueue.fundedEther
+///         `moduleBeaconBalance[moduleId]` is the last reported CL balance plus in-flight
+///         (deposited, not yet appeared) deposits; `notifyBeaconDeposit` adds 32 ETH to it until
+///         the next report replaces it with an absolute target. ETH that reaches a validator
+///         module from outside (exits, skims, donations) is absorbed by the module but only enters
+///         pooled accounting when a report credits it (see `reportModuleBeaconBalance`).
 ///
 /// Role model:
 ///   GOV       — register/configure modules, set fee controller, unpause.
@@ -83,13 +80,9 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     /// @notice Last reported beacon balance per module — used for delta-only oracle reports.
     mapping(bytes32 => uint256) public moduleBeaconBalance;
 
-    /// @notice Exited ETH swept by validator modules but not yet matched against a
-    ///         lower beacon-balance report.
-    mapping(bytes32 => uint256) public moduleExitedEtherCredit;
-
-    /// @notice Beacon-balance losses already applied to pooled ETH that can still
-    ///         be restored by later execution-layer exit proceeds.
-    mapping(bytes32 => uint256) public moduleAppliedBeaconLosses;
+    /// @dev Storage placeholders for the removed exit-credit / restore bookkeeping.
+    mapping(bytes32 => uint256) private __deprecated_moduleExitedEtherCredit;
+    mapping(bytes32 => uint256) private __deprecated_moduleAppliedBeaconLosses;
 
     /// @notice Optional per-module limiter config. Disabled if either field is zero.
     mapping(bytes32 => InflowLimitConfig) public moduleInflowLimitConfig;
@@ -146,6 +139,24 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     ///         gradually as the protocol scales.
     uint256 public maxTotalPooledEther;
 
+    /// @notice Largest net loss one report may book, in bps of the module baseline. Larger
+    ///         losses need a live GUARDIAN override. Default 1000 = 10%.
+    uint256 public maxLossBps;
+
+    /// @notice Reference timestamp of the latest accepted report per validator module.
+    mapping(bytes32 => uint256) public moduleReportRefTime;
+
+    struct LossOverride {
+        uint256 maxLoss;
+        uint256 expiry;
+    }
+
+    /// @notice Single-use GUARDIAN allowance for one net loss above the cap, per module.
+    mapping(bytes32 => LossOverride) public lossOverride;
+
+    /// @dev Registered validator-type module ids (for `minValidatorReportRefTime`).
+    bytes32[] private _validatorModuleIds;
+
     // ── Events ────────────────────────────────────────────────────────────────
     event Deposited(
         bytes32 indexed moduleId,
@@ -168,13 +179,10 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     event DefaultModuleSet(bytes32 indexed moduleId);
     event ModuleBeaconReported(bytes32 indexed moduleId, uint256 newBeaconBalance, int256 delta);
     event BeaconDepositNotified(bytes32 indexed moduleId, uint256 amount);
-    event ExitedEtherNotified(
-        bytes32 indexed moduleId,
-        uint256 amount,
-        uint256 restoredLoss,
-        uint256 remainingCredit,
-        uint256 newTotalPooledEther
-    );
+    event ModuleCreditBooked(bytes32 indexed moduleId, uint256 credited, uint256 uncreditedCarry);
+    event LossOverrideSet(bytes32 indexed moduleId, uint256 maxLoss, uint256 expiry);
+    event LossOverrideConsumed(bytes32 indexed moduleId, uint256 loss);
+    event MaxLossBpsSet(uint256 newValue);
     event FeeControllerSet(address indexed feeController);
     event FeeSharesMinted(
         address indexed treasury,
@@ -231,6 +239,8 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     error InvalidModuleCodeHashInput(bytes32 moduleType, bytes32 codeHash);
     error ReferralCodeRegistryNotContract(address registry);
     error ReferralCodeRegistryInvalid(address registry);
+    error InvalidReportRefTimestamp(bytes32 moduleId, uint256 refTimestamp, uint256 previous);
+    error NetLossExceedsCap(bytes32 moduleId, uint256 netLoss, uint256 cap);
     error ModuleBurnCallerMismatch(bytes32 moduleId, address expectedCaller, address actualCaller);
 
     constructor() {
@@ -245,6 +255,7 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         if (stToken == address(0) || gov == address(0)) revert Errors.ZeroAddress();
         ST_TOKEN = StToken(stToken);
         maxDeltaBps = 100;
+        maxLossBps = 1000;
         enforceModuleCodeHashAllowlist = false; // Start disabled for backward compatibility
         _grantRole(DEFAULT_ADMIN_ROLE, gov);
         _grantRole(GOV, gov);
@@ -403,16 +414,81 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     // ── Module-callback path: beacon-balance reports ─────────────────────────
 
     /// @inheritdoc IStakingRouter
-    function reportModuleBeaconBalance(bytes32 moduleId, uint256 newBeaconBalance) external override nonReentrant {
+    /// @dev Pooled ETH moves only here. `newTarget` is absolute (CL + in-flight deposits);
+    ///      `creditable` is absorbed module ETH the oracle's cumulative figure lets us credit.
+    ///      Gains (CL + credited) above `maxDeltaBps` of the baseline defer the surplus credit
+    ///      (carry stays uncredited at the module); a CL-only excess reverts. Net losses above
+    ///      `maxLossBps` need a live GUARDIAN override, which is consumed.
+    function reportModuleBeaconBalance(
+        bytes32 moduleId,
+        uint256 newTarget,
+        uint256 creditable,
+        uint256 refTimestamp
+    ) external override nonReentrant returns (uint256 credited) {
         ModuleInfo storage m = _requireModuleCaller(moduleId);
         _requireValidatorModuleType(moduleId, m.moduleType, this.reportModuleBeaconBalance.selector);
         if (m.paused) revert ModulePaused(moduleId);
+
+        uint256 previousRef = moduleReportRefTime[moduleId];
+        if (refTimestamp > block.timestamp || refTimestamp <= previousRef) {
+            revert InvalidReportRefTimestamp(moduleId, refTimestamp, previousRef);
+        }
+        moduleReportRefTime[moduleId] = refTimestamp;
+
         uint256 prior = moduleBeaconBalance[moduleId];
         uint256 currentPooled = _syncAllLSTModules(ST_TOKEN.totalPooledEther());
-        moduleBeaconBalance[moduleId] = newBeaconBalance;
-        int256 delta = _applyBeaconDelta(moduleId, prior, newBeaconBalance, currentPooled);
+        moduleBeaconBalance[moduleId] = newTarget;
 
-        emit ModuleBeaconReported(moduleId, newBeaconBalance, delta);
+        int256 delta;
+        uint256 total = newTarget + creditable;
+        if (total >= prior) {
+            credited = creditable;
+            if (prior == 0) {
+                // No baseline yet: only absorbed ETH may be credited, never CL value.
+                if (newTarget != 0) revert BeaconBaselineNotInitialized(moduleId, newTarget);
+            } else {
+                uint256 gain = total - prior;
+                uint256 cap = (prior * maxDeltaBps) / 10000;
+                if (gain > cap) {
+                    uint256 excess = gain - cap;
+                    if (excess > creditable) {
+                        revert BeaconReportSanityFailed(moduleId, (gain * 10000) / prior, maxDeltaBps);
+                    }
+                    credited = creditable - excess;
+                }
+            }
+            uint256 booked = newTarget + credited - prior;
+            if (booked != 0) {
+                uint256 postPool = currentPooled + booked;
+                ST_TOKEN.setTotalPooledEther(postPool);
+                if (address(feeController) != address(0)) {
+                    _distributeFees(moduleId, booked, postPool);
+                }
+            }
+            delta = _signedDelta(booked, false);
+        } else {
+            credited = creditable;
+            uint256 netLoss = prior - total;
+            uint256 lossCap = (prior * maxLossBps) / 10000;
+            if (netLoss > lossCap) {
+                LossOverride memory o = lossOverride[moduleId];
+                if (o.expiry < block.timestamp || o.maxLoss < netLoss) {
+                    revert NetLossExceedsCap(moduleId, netLoss, lossCap);
+                }
+                delete lossOverride[moduleId];
+                emit LossOverrideConsumed(moduleId, netLoss);
+            }
+            if (currentPooled <= netLoss) {
+                emit PoolInsolvent(moduleId, netLoss, currentPooled);
+                ST_TOKEN.setTotalPooledEther(0);
+            } else {
+                ST_TOKEN.setTotalPooledEther(currentPooled - netLoss);
+            }
+            delta = _signedDelta(netLoss, true);
+        }
+
+        emit ModuleCreditBooked(moduleId, credited, creditable - credited);
+        emit ModuleBeaconReported(moduleId, newTarget, delta);
     }
 
     /// @inheritdoc IStakingRouter
@@ -421,21 +497,6 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         _requireValidatorModuleType(moduleId, m.moduleType, this.notifyBeaconDeposit.selector);
         moduleBeaconBalance[moduleId] += amount;
         emit BeaconDepositNotified(moduleId, amount);
-    }
-
-    /// @inheritdoc IStakingRouter
-    function notifyExitedEther(bytes32 moduleId, uint256 amount) external override nonReentrant {
-        ModuleInfo storage m = _requireModuleCaller(moduleId);
-        _requireValidatorModuleType(moduleId, m.moduleType, this.notifyExitedEther.selector);
-        if (amount == 0) revert Errors.InvalidAmount();
-        (uint256 newPooled, uint256 restoredLoss) = _applyExitedEtherCredit(moduleId, amount);
-        emit ExitedEtherNotified(
-            moduleId,
-            amount,
-            restoredLoss,
-            moduleExitedEtherCredit[moduleId],
-            newPooled
-        );
     }
 
     /// @inheritdoc IStakingRouter
@@ -767,21 +828,10 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         if (m.addr == address(0)) revert ModuleNotRegistered(moduleId);
     }
 
-    /// @dev Effective module TVL used by mint-cap checks.
-    ///      For validator modules, include pending principal that was moved to
-    ///      beacon via `notifyBeaconDeposit` but is not yet reflected in module
-    ///      `beaconBalance()` until the next oracle report.
-    function _effectiveModuleTotalForCap(bytes32 moduleId, address moduleAddr) internal view returns (uint256) {
-        uint256 total = IStakingModule(moduleAddr).totalEth();
-        uint256 baseline = moduleBeaconBalance[moduleId];
-        if (baseline == 0) return total;
-
-        (bool ok, bytes memory data) = moduleAddr.staticcall(abi.encodeWithSignature("beaconBalance()"));
-        if (!ok || data.length < 32) return total;
-
-        uint256 reportedBeacon = abi.decode(data, (uint256));
-        if (baseline <= reportedBeacon) return total;
-        return total + (baseline - reportedBeacon);
+    /// @dev Effective module TVL used by mint-cap checks. A validator module's `totalEth()`
+    ///      already includes its in-flight (transient) deposits, so no baseline add-back is needed.
+    function _effectiveModuleTotalForCap(bytes32, address moduleAddr) internal view returns (uint256) {
+        return IStakingModule(moduleAddr).totalEth();
     }
 
     /// @dev Checks the global pooled-ether cap, updates StToken, and returns `newPooled`.
@@ -849,84 +899,11 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         emit ModuleAccountingSynced(moduleId, previousEth, currentEth, _signedDelta(loss, true));
     }
 
-    function _applyBeaconDelta(
-        bytes32 moduleId,
-        uint256 prior,
-        uint256 newBeaconBalance,
-        uint256 currentPooled
-    ) internal returns (int256 delta) {
-        if (newBeaconBalance >= prior) {
-            uint256 gain = newBeaconBalance - prior;
-            if (gain == 0) return 0;
-
-            _enforceBeaconGainSanity(moduleId, prior, gain, newBeaconBalance);
-            uint256 postPool = currentPooled + gain;
-            ST_TOKEN.setTotalPooledEther(postPool);
-            if (address(feeController) != address(0)) {
-                _distributeFees(moduleId, gain, postPool);
-            }
-            return _signedDelta(gain, false);
-        }
-
-        uint256 loss = prior - newBeaconBalance;
-        uint256 pendingExitedEth = moduleExitedEtherCredit[moduleId];
-        uint256 offset = loss < pendingExitedEth ? loss : pendingExitedEth;
-        if (offset != 0) {
-            moduleExitedEtherCredit[moduleId] = pendingExitedEth - offset;
-        }
-        uint256 netLoss = loss - offset;
-        if (netLoss == 0) return _signedDelta(loss, true);
-
-        moduleAppliedBeaconLosses[moduleId] += netLoss;
-        // Explicit branch on insolvency so we leave a trace before clamping to 0.
-        if (currentPooled <= netLoss) {
-            emit PoolInsolvent(moduleId, netLoss, currentPooled);
-            ST_TOKEN.setTotalPooledEther(0);
-        } else {
-            ST_TOKEN.setTotalPooledEther(currentPooled - netLoss);
-        }
-        return _signedDelta(loss, true);
-    }
-
     function _signedDelta(uint256 amount, bool negative) private pure returns (int256) {
         if (amount > uint256(type(int256).max)) revert Errors.InvalidAmount();
         // forge-lint: disable-next-line(unsafe-typecast)
         int256 signedAmount = int256(amount);
         return negative ? -signedAmount : signedAmount;
-    }
-
-    function _applyExitedEtherCredit(
-        bytes32 moduleId,
-        uint256 amount
-    ) private returns (uint256 newPooled, uint256 restoredLoss) {
-        moduleExitedEtherCredit[moduleId] += amount;
-
-        uint256 appliedLosses = moduleAppliedBeaconLosses[moduleId];
-        uint256 credit = moduleExitedEtherCredit[moduleId];
-        restoredLoss = credit < appliedLosses ? credit : appliedLosses;
-        newPooled = ST_TOKEN.totalPooledEther();
-        if (restoredLoss == 0) return (newPooled, 0);
-
-        moduleExitedEtherCredit[moduleId] = credit - restoredLoss;
-        moduleAppliedBeaconLosses[moduleId] = appliedLosses - restoredLoss;
-        newPooled += restoredLoss;
-        ST_TOKEN.setTotalPooledEther(newPooled);
-    }
-
-    function _enforceBeaconGainSanity(
-        bytes32 moduleId,
-        uint256 prior,
-        uint256 gain,
-        uint256 newBeaconBalance
-    ) internal view {
-        // Require module baseline initialization via notifyBeaconDeposit before
-        // any positive report to prevent counting principal as rewards.
-        if (prior == 0) revert BeaconBaselineNotInitialized(moduleId, newBeaconBalance);
-
-        uint256 gainBps = (gain * 10000) / prior;
-        if (gainBps > maxDeltaBps) {
-            revert BeaconReportSanityFailed(moduleId, gainBps, maxDeltaBps);
-        }
     }
 
     function _enforcePolicy(bytes32 moduleId, address account) internal view {
@@ -1024,6 +1001,8 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         if (mType == MODULE_TYPE_LST_WRAP) {
             _lstModuleIds.push(moduleId);
             moduleAccountedEth[moduleId] = IStakingModule(moduleAddr).totalEth();
+        } else if (_isValidatorModuleType(mType)) {
+            _validatorModuleIds.push(moduleId);
         }
         emit ModuleRegistered(moduleId, moduleAddr, mType, mintCapEth);
     }
@@ -1143,6 +1122,22 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         emit MaxDeltaBpsSet(bps);
     }
 
+    /// @notice Set the per-report net-loss cap (bps of the module baseline).
+    function setMaxLossBps(uint256 bps) external onlyRole(GOV) {
+        if (bps > 10000) revert Errors.InvalidAmount();
+        maxLossBps = bps;
+        emit MaxLossBpsSet(bps);
+    }
+
+    /// @notice Allow exactly one net loss of at most `maxLoss` on `moduleId` until `expiry`.
+    /// @dev GUARDIAN (fast path, not the timelock). Expiry is at most 3 days ahead.
+    function setLossOverride(bytes32 moduleId, uint256 maxLoss, uint256 expiry) external onlyRole(GUARDIAN) {
+        _requireModuleRegistered(moduleId);
+        if (expiry > block.timestamp + 3 days) revert Errors.InvalidAmount();
+        lossOverride[moduleId] = LossOverride({maxLoss: maxLoss, expiry: expiry});
+        emit LossOverrideSet(moduleId, maxLoss, expiry);
+    }
+
     /// @notice Set a global cap on totalPooledEther. 0 = unlimited.
     /// @param cap New maximum total pooled ETH in wei.
     function setMaxTotalPooledEther(uint256 cap) external onlyRole(GOV) {
@@ -1192,6 +1187,24 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         }
     }
 
+    /// @notice Smallest `moduleReportRefTime` over registered, active, unpaused validator modules
+    ///         that hold beacon exposure. The queue only finalizes requests made before this time.
+    /// @dev A module that never deposited and never reported (baseline 0, ref time 0) has no
+    ///      exposure and is skipped; any exposed module that never reported yields 0 (blocks).
+    ///      With no exposed module the gate is open (type(uint256).max).
+    function minValidatorReportRefTime() external view override returns (uint256 minRef) {
+        minRef = type(uint256).max;
+        for (uint256 i; i < _validatorModuleIds.length; ++i) {
+            bytes32 id = _validatorModuleIds[i];
+            ModuleInfo storage m = _modules[id];
+            if (!m.active || m.paused) continue;
+            uint256 ref = moduleReportRefTime[id];
+            if (ref == 0 && moduleBeaconBalance[id] == 0) continue;
+            if (ref < minRef) minRef = ref;
+        }
+    }
+
     // ── Storage gap ─────────────────────────────────────────────────────────────
-    uint256[46] private __gap;
+    // 46 - 4 new slots (maxLossBps, moduleReportRefTime, lossOverride, _validatorModuleIds)
+    uint256[42] private __gap;
 }

@@ -101,14 +101,17 @@ contract QuorumOracleAdapter is AccessControl {
     // ── Report voting / finalization ─────────────────────────────────────────
 
     /// @notice Submit a vote for a report payload.
-    /// @dev A payload is uniquely identified by (beaconValidators, beaconBalance, reportTimestamp).
-    ///      The same submitter cannot vote twice for the same payload.
+    /// @dev A payload is uniquely identified by (beaconValidators, beaconBalance, cumulativeReceived,
+    ///      reportTimestamp). The same submitter cannot vote twice for the same payload.
     function submitReport(
         uint256 beaconValidators,
         uint256 beaconBalance,
+        uint256 cumulativeReceived,
         uint256 reportTimestamp
     ) external onlyRole(SUBMITTER) {
-        bytes32 reportHash = keccak256(abi.encode(voteNonce, beaconValidators, beaconBalance, reportTimestamp));
+        bytes32 reportHash = keccak256(
+            abi.encode(voteNonce, beaconValidators, beaconBalance, cumulativeReceived, reportTimestamp)
+        );
 
         if (reportFinalized[reportHash]) revert ReportAlreadyFinalized(reportHash);
         if (hasVoted[reportHash][msg.sender]) revert DuplicateVote(reportHash, msg.sender);
@@ -127,7 +130,7 @@ contract QuorumOracleAdapter is AccessControl {
         lastReportTime = block.timestamp;
         lastReportTimestamp = reportTimestamp;
 
-        REPORT_TARGET.reportBeacon(beaconValidators, beaconBalance);
+        REPORT_TARGET.reportBeacon(beaconValidators, beaconBalance, cumulativeReceived, reportTimestamp);
 
         emit ReportFinalized(reportHash, beaconValidators, beaconBalance, reportTimestamp, votes);
     }
@@ -151,7 +154,6 @@ contract QuorumOracleAdapter is AccessControl {
             lastBeaconBalance,
             maxDriftBps
         );
-        OracleValidation.validateSlashGuard(beaconBalance, lastBeaconBalance, maxSlashBps);
     }
 
     // ── Config (GOV only) ─────────────────────────────────────────────────────
@@ -161,6 +163,8 @@ contract QuorumOracleAdapter is AccessControl {
             revert InvalidQuorum(newQuorum, submitterCount);
         }
         quorum = newQuorum;
+        // Votes cast under the old quorum / submitter set are orphaned.
+        emit VotesCleared(++voteNonce);
         emit QuorumSet(newQuorum);
     }
 
@@ -216,6 +220,7 @@ contract QuorumOracleAdapter is AccessControl {
     function emergencySubmitReport(
         uint256 newBeaconValidators,
         uint256 newBeaconBalance,
+        uint256 cumulativeReceived,
         uint256 reportTimestamp
     ) external onlyRole(GOV) {
         // Break-glass path when all submitters are lost. Still enforces the same
@@ -228,7 +233,7 @@ contract QuorumOracleAdapter is AccessControl {
         lastReportTime = block.timestamp;
         lastReportTimestamp = reportTimestamp;
 
-        REPORT_TARGET.reportBeacon(newBeaconValidators, newBeaconBalance);
+        REPORT_TARGET.reportBeacon(newBeaconValidators, newBeaconBalance, cumulativeReceived, reportTimestamp);
         emit EmergencyReport(msg.sender, newBeaconValidators, newBeaconBalance);
     }
 
@@ -239,6 +244,7 @@ contract QuorumOracleAdapter is AccessControl {
     function _grantRole(bytes32 role, address account) internal override {
         if (role == SUBMITTER && !hasRole(SUBMITTER, account)) {
             ++submitterCount;
+            emit VotesCleared(++voteNonce);
             emit SubmitterAdded(account);
         }
         super._grantRole(role, account);
@@ -251,6 +257,7 @@ contract QuorumOracleAdapter is AccessControl {
 
             super._revokeRole(role, account);
             submitterCount = newCount;
+            emit VotesCleared(++voteNonce);
             emit SubmitterRemoved(account);
         } else {
             super._revokeRole(role, account);

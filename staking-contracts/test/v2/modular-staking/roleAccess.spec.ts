@@ -246,7 +246,7 @@ describe("modular-staking role/access sweep", () => {
       await expect(adapter.connect(outsider).setMaxStaleness(100)).to.be.reverted;
       await expect(adapter.connect(outsider).setMaxDriftBps(400)).to.be.reverted;
       await expect(adapter.connect(outsider).setMaxSlashBps(200)).to.be.reverted;
-      await expect(adapter.connect(outsider).submitReport(1, parseEther("32"), ts)).to.be.reverted;
+      await expect(adapter.connect(outsider).submitReport(1, parseEther("32"), 0, ts)).to.be.reverted;
 
       await expect(adapter.connect(gov).addSubmitter(submitter.address)).to.not.be.reverted;
       await expect(adapter.connect(gov).addSubmitter(alice.address)).to.not.be.reverted;
@@ -254,7 +254,7 @@ describe("modular-staking role/access sweep", () => {
       await expect(adapter.connect(gov).setMaxStaleness(100)).to.not.be.reverted;
       await expect(adapter.connect(gov).setMaxDriftBps(400)).to.not.be.reverted;
       await expect(adapter.connect(gov).setMaxSlashBps(200)).to.not.be.reverted;
-      await expect(adapter.connect(submitter).submitReport(1, parseEther("32"), ts)).to.not.be.reverted;
+      await expect(adapter.connect(submitter).submitReport(1, parseEther("32"), 0, ts)).to.not.be.reverted;
       await expect(adapter.connect(gov).removeSubmitter(submitter.address)).to.not.be.reverted;
     });
   });
