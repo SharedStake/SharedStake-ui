@@ -5,6 +5,17 @@ import {Properties} from "../Properties.sol";
 import {vm} from "../utils/Hevm.sol";
 
 abstract contract OldVeth2WithdrawalQueueHandler is Properties {
+    constructor() {
+        vm.prank(gov);
+        oldVeth2WithdrawalQueue.togglePause(oldVeth2WithdrawalQueue.PAUSE_REQUESTS());
+    }
+
+    function oldVeth2WithdrawalQueue_setRedemptionRate_clamped(uint256 rateSeed) public {
+        uint256 rate = clampBetween(rateSeed, 1, 1.5e18);
+        vm.prank(gov);
+        oldVeth2WithdrawalQueue.setRedemptionRate(rate);
+    }
+
     function oldVeth2WithdrawalQueue_requestWithdrawal_clamped(uint256 actorSeed, uint256 amountSeed) public {
         address selected = selectActor(actorSeed);
         uint256 balance = oldVeth2.balanceOf(selected);
@@ -12,6 +23,7 @@ abstract contract OldVeth2WithdrawalQueueHandler is Properties {
 
         uint256 maxAmount = balance < MAX_HANDLER_WITHDRAWAL ? balance : MAX_HANDLER_WITHDRAWAL;
         uint256 amount = clampBetween(amountSeed, MIN_WITHDRAWAL, maxAmount);
+        if (oldVeth2WithdrawalQueue.quoteEth(amount) == 0) return;
 
         vm.prank(selected);
         oldVeth2WithdrawalQueue.requestWithdrawal(amount);
@@ -51,6 +63,14 @@ abstract contract OldVeth2WithdrawalQueueHandler is Properties {
     }
 
     function oldVeth2WithdrawalQueue_claimWithdrawal_clamped(uint256 requestSeed) public {
+        _oldVeth2WithdrawalQueue_claim(requestSeed, address(0));
+    }
+
+    function oldVeth2WithdrawalQueue_claimWithdrawalTo_clamped(uint256 requestSeed, uint256 recipientSeed) public {
+        _oldVeth2WithdrawalQueue_claim(requestSeed, selectActor(recipientSeed));
+    }
+
+    function _oldVeth2WithdrawalQueue_claim(uint256 requestSeed, address recipient) internal {
         uint256 nextId = oldVeth2WithdrawalQueue.nextRequestId();
         if (nextId <= 1) return;
 
@@ -66,7 +86,11 @@ abstract contract OldVeth2WithdrawalQueueHandler is Properties {
         if (owner == address(0) || !finalized || claimed || canceled) return;
 
         vm.prank(owner);
-        oldVeth2WithdrawalQueue.claimWithdrawal(requestId);
+        if (recipient == address(0)) {
+            oldVeth2WithdrawalQueue.claimWithdrawal(requestId);
+        } else {
+            oldVeth2WithdrawalQueue.claimWithdrawal(requestId, recipient);
+        }
         ghosts.oldVeth2ClaimedRequests += 1;
     }
 
@@ -84,8 +108,9 @@ abstract contract OldVeth2WithdrawalQueueHandler is Properties {
         uint256 lastRequestId = clampBetween(lastRequestSeed, fromId, nextId - 1);
         uint256 required;
         for (uint256 id = fromId; id <= lastRequestId; id++) {
-            (, , uint256 ethAmount, , , bool canceled) = _oldVeth2Request(id);
-            if (!canceled) required += ethAmount;
+            (, uint256 vEth2Amount, uint256 ethAmount, , , bool canceled) = _oldVeth2Request(id);
+            uint256 liveAmount = oldVeth2WithdrawalQueue.quoteEth(vEth2Amount);
+            if (!canceled) required += liveAmount < ethAmount ? liveAmount : ethAmount;
         }
 
         vm.deal(gov, required + extraEth);

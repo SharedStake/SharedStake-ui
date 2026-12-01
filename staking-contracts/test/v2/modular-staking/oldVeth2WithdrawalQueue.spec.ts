@@ -1,7 +1,12 @@
-import {ethers} from "hardhat";
+import hre, {ethers} from "hardhat";
 import {expect} from "chai";
 import {parseEther} from "ethers";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
+import {existsSync, readFileSync} from "fs";
+import {join} from "path";
+import Ship from "../../../utils/ship";
+import deployQueue from "../../../deploy/023_oldVeth2WithdrawalQueue";
+import handover from "../../../deploy/015_governanceHandover";
 
 describe("OldVeth2WithdrawalQueue", () => {
   let deployer: SignerWithAddress,
@@ -14,6 +19,8 @@ describe("OldVeth2WithdrawalQueue", () => {
 
   const REDEMPTION_RATE = parseEther("1.1");
   const GUARDIAN_ROLE = ethers.keccak256(ethers.toUtf8Bytes("GUARDIAN"));
+  const FINALIZER_ROLE = ethers.keccak256(ethers.toUtf8Bytes("FINALIZER"));
+  const SINK = "0x000000000000000000000000000000000000dEaD";
 
   async function deployFresh() {
     [deployer, gov, guardian, alice, bob] = await ethers.getSigners();
@@ -24,6 +31,9 @@ describe("OldVeth2WithdrawalQueue", () => {
     const OldVeth2WithdrawalQueue = await ethers.getContractFactory("OldVeth2WithdrawalQueue");
     queue = await OldVeth2WithdrawalQueue.deploy(vEth2.target, REDEMPTION_RATE, gov.address);
     await queue.connect(gov).grantRole(GUARDIAN_ROLE, guardian.address);
+    if (await queue.paused(await queue.PAUSE_REQUESTS())) {
+      await queue.connect(gov).togglePause(await queue.PAUSE_REQUESTS());
+    }
 
     await vEth2.mint(alice.address, parseEther("20"));
     await vEth2.mint(bob.address, parseEther("20"));
@@ -32,6 +42,175 @@ describe("OldVeth2WithdrawalQueue", () => {
   }
 
   beforeEach(deployFresh);
+
+  describe("review regressions", () => {
+    async function withEnv(values: Record<string, string>, run: () => Promise<void>) {
+      const saved = Object.fromEntries(Object.keys(values).map(key => [key, process.env[key]]));
+      Object.assign(process.env, values);
+      try {
+        await run();
+      } finally {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    }
+
+    it("Q3 aborts non-local deployment unless the token minter verifiably reports paused", async () => {
+      await withEnv({
+        V2_GOV_ADDRESS: gov.address,
+        V2_OLD_VETH2_ADDRESS: String(vEth2.target),
+        V2_OLD_VETH2_REDEMPTION_RATE: String(REDEMPTION_RATE),
+      }, async () => {
+        const originalInit = Ship.init;
+        try {
+          for (const state of ["active", "zero-minter", "unreadable", "paused"]) {
+            let deployed = false;
+            const reads: string[] = [];
+            Ship.init = async () => ({accounts: {deployer}, deploy: async () => { deployed = true; }} as any);
+            const fakeHre: any = {
+              network: {name: "mainnet", tags: {}},
+              ethers: {
+                getContractAt: async (_abi: unknown, address: string) => {
+                  reads.push(address);
+                  return address === String(vEth2.target)
+                    ? {minter: async () => state === "zero-minter" ? ethers.ZeroAddress : guardian.address}
+                    : {paused: async () => {
+                      if (state === "unreadable") throw new Error("cannot read paused");
+                      return state === "paused";
+                    }};
+                },
+              },
+            };
+            let error: any;
+            try { await deployQueue(fakeHre); } catch (caught) { error = caught; }
+            if (state === "paused") {
+              expect(error).to.equal(undefined);
+              expect(deployed).to.equal(true);
+              expect(reads).to.deep.equal([String(vEth2.target), guardian.address]);
+            } else {
+              expect(error?.message ?? "").to.include("vEth2 minter");
+              expect(deployed).to.equal(false);
+            }
+          }
+        } finally { Ship.init = originalInit; }
+      });
+    });
+
+    it("Q4 deploys only under its standalone tag at 023 and is optional in handover", async () => {
+      expect(deployQueue.tags).to.deep.equal(["oldVeth2WithdrawalQueue"]);
+      expect(handover.dependencies).not.to.include("oldVeth2WithdrawalQueue");
+      expect(existsSync(join(__dirname, "../../../deploy/023_oldVeth2WithdrawalQueue.ts"))).to.equal(true);
+    });
+
+    it("Q2 hands FINALIZER to the configured keeper while preserving the last guardian", async () => {
+      const originalInit = Ship.init;
+      try {
+        Ship.init = async () => ({accounts: {deployer, multiSig: gov}, address: async () => undefined} as any);
+        const fakeHre: any = {
+          network: {name: "hardhat", tags: {hardhat: true}},
+          ethers: hre.ethers,
+          deployments: {getOrNull: async (name: string) => {
+            if (name === "GovernanceTimelock") return {address: alice.address};
+            if (name === "OldVeth2WithdrawalQueue") return {address: queue.target};
+            return null;
+          }},
+        };
+        await withEnv({V2_KEEPER_ADDRESS: bob.address}, async () => { await handover(fakeHre); });
+        expect(await queue.hasRole(FINALIZER_ROLE, bob.address)).to.equal(true);
+        expect(await queue.hasRole(GUARDIAN_ROLE, alice.address)).to.equal(true);
+        expect(await queue.hasRole(GUARDIAN_ROLE, gov.address)).to.equal(false);
+        expect(await queue.hasRole(await queue.DEFAULT_ADMIN_ROLE(), gov.address)).to.equal(false);
+        await expect(queue.connect(alice).revokeRole(GUARDIAN_ROLE, guardian.address)).not.to.be.reverted;
+        await expect(queue.connect(alice).revokeRole(GUARDIAN_ROLE, alice.address))
+          .to.be.revertedWithCustomError(queue, "CannotRemoveLastGuardian");
+      } finally { Ship.init = originalInit; }
+    });
+
+    it("Q1 pays the lower finalize quote, emits it, and retains the request cap on rate increases", async () => {
+      await queue.connect(alice).requestWithdrawal(parseEther("1"));
+      await queue.connect(gov).setRedemptionRate(parseEther("0.9"));
+      await expect(queue.connect(guardian).finalize(1, {value: parseEther("1.1")}))
+        .to.emit(queue, "BatchFinalized").withArgs(1, 1, parseEther("0.9"));
+      expect((await queue.getRequest(1)).ethAmount).to.equal(parseEther("0.9"));
+      expect(await queue.lockedEther()).to.equal(parseEther("0.9"));
+      expect(await queue.totalFinalizedEth()).to.equal(parseEther("0.9"));
+      expect(await queue.pendingRefunds(guardian.address)).to.equal(parseEther("0.2"));
+      await expect(queue.connect(alice).claimWithdrawal(1)).to.changeEtherBalance(alice, parseEther("0.9"));
+
+      await queue.connect(alice).requestWithdrawal(parseEther("1"));
+      await queue.connect(gov).setRedemptionRate(parseEther("1.4"));
+      await expect(queue.connect(guardian).finalize(2, {value: parseEther("0.9")}))
+        .to.emit(queue, "BatchFinalized").withArgs(2, 2, parseEther("0.9"));
+      expect((await queue.getRequest(2)).ethAmount).to.equal(parseEther("0.9"));
+    });
+
+    it("Q2 gives FINALIZER only finalization and lets GUARDIAN pause requests but only GOV unpause", async () => {
+      await queue.connect(gov).grantRole(FINALIZER_ROLE, bob.address);
+      await queue.connect(alice).requestWithdrawal(parseEther("1"));
+      await expect(queue.connect(bob).finalize(1, {value: parseEther("1.1")})).to.emit(queue, "BatchFinalized");
+      const pauseRequests = await queue.PAUSE_REQUESTS();
+      await expect(queue.connect(bob).togglePause(pauseRequests)).to.be.reverted;
+      await queue.connect(guardian).togglePause(pauseRequests);
+      await expect(queue.connect(alice).requestWithdrawal(parseEther("1"))).to.be.revertedWithCustomError(queue, "IsPaused");
+      await expect(queue.connect(guardian).togglePause(pauseRequests)).to.be.reverted;
+      await expect(queue.connect(guardian).togglePause(await queue.PAUSE_FINALIZE())).to.be.reverted;
+      await queue.connect(gov).togglePause(pauseRequests);
+      await expect(queue.connect(alice).requestWithdrawal(parseEther("1"))).to.emit(queue, "WithdrawalRequested");
+      await expect(queue.connect(bob).setRedemptionRate(parseEther("1"))).to.be.reverted;
+    });
+
+    it("Q4 starts requests paused and bounds constructor and setter rates to (0, 1.5e18]", async () => {
+      const factory = await ethers.getContractFactory("OldVeth2WithdrawalQueue");
+      const fresh = await factory.deploy(vEth2.target, parseEther("1.5"), gov.address);
+      expect(await fresh.paused(await fresh.PAUSE_REQUESTS())).to.equal(true);
+      await expect(fresh.connect(alice).requestWithdrawal(parseEther("1"))).to.be.revertedWithCustomError(fresh, "IsPaused");
+      for (const rate of [0n, parseEther("1.5") + 1n]) {
+        await expect(factory.deploy(vEth2.target, rate, gov.address)).to.be.revertedWithCustomError(queue, "InvalidAmount");
+        await expect(queue.connect(gov).setRedemptionRate(rate)).to.be.revertedWithCustomError(queue, "InvalidAmount");
+      }
+      await queue.connect(gov).setRedemptionRate(1n);
+      await queue.connect(gov).setRedemptionRate(parseEther("1.5"));
+      expect(await queue.redemptionRate()).to.equal(parseEther("1.5"));
+    });
+
+    it("Q5 sends finalized vEth2 only to the fixed dead sink and preserves pending escrow", async () => {
+      await queue.connect(alice).requestWithdrawals([parseEther("1"), parseEther("2")]);
+      await queue.connect(guardian).finalize(1, {value: parseEther("1.1")});
+      await expect(queue.connect(alice)["recoverRedeemedVeth2(uint256)"](parseEther("1"))).to.be.reverted;
+      await expect(queue.connect(gov)["recoverRedeemedVeth2(uint256)"](parseEther("1")))
+        .to.emit(queue, "RedeemedVeth2Recovered").withArgs(SINK, parseEther("1"));
+      expect(await vEth2.balanceOf(SINK)).to.equal(parseEther("1"));
+      expect(await vEth2.balanceOf(queue.target)).to.equal(parseEther("2"));
+      await expect(queue.connect(gov)["recoverRedeemedVeth2(uint256)"](1)).to.be.revertedWithCustomError(queue, "InsufficientBalance");
+      await queue.connect(alice).cancelWithdrawal(2);
+      expect(await vEth2.balanceOf(alice.address)).to.equal(parseEther("19"));
+    });
+
+    it("Q6 permits only the owner to claim to a nonzero recipient and preserves single claims", async () => {
+      await queue.connect(alice).requestWithdrawal(parseEther("1"));
+      await queue.connect(guardian).finalize(1, {value: parseEther("1.1")});
+      await expect(queue.connect(bob)["claimWithdrawal(uint256,address)"](1, bob.address))
+        .to.be.revertedWithCustomError(queue, "NotRequestOwner");
+      await expect(queue.connect(alice)["claimWithdrawal(uint256,address)"](1, ethers.ZeroAddress))
+        .to.be.revertedWithCustomError(queue, "ZeroAddress");
+      await expect(queue.connect(alice)["claimWithdrawal(uint256,address)"](1, vEth2.target)).to.be.reverted;
+      expect((await queue.getRequest(1)).claimed).to.equal(false);
+      expect(await queue.lockedEther()).to.equal(parseEther("1.1"));
+      const tx = queue.connect(alice)["claimWithdrawal(uint256,address)"](1, bob.address);
+      await expect(tx).to.changeEtherBalance(bob, parseEther("1.1"));
+      await expect(tx).to.emit(queue, "WithdrawalClaimed").withArgs(alice.address, bob.address, 1, parseEther("1.1"));
+      expect(await queue.lockedEther()).to.equal(0n);
+      expect(await queue.totalClaimedEth()).to.equal(parseEther("1.1"));
+      await expect(queue.connect(alice).claimWithdrawal(1)).to.be.revertedWithCustomError(queue, "RequestAlreadyClaimed");
+    });
+
+    it("Q7 documents the gas cost of skipping cancelled IDs", async () => {
+      const source = readFileSync(join(__dirname, "../../../contracts/v2/modular-staking/OldVeth2WithdrawalQueue.sol"), "utf8");
+      expect(source).to.match(/\/\/\/.*[Cc]ancel[l]?ed IDs.*gas cost/);
+    });
+  });
 
   describe("requestWithdrawals()", () => {
     it("escrows vEth2, quotes ETH at the current redemption rate, and assigns FIFO IDs", async () => {
@@ -67,7 +246,7 @@ describe("OldVeth2WithdrawalQueue", () => {
         .withArgs(parseEther("0.001"));
     });
 
-    it("locks each request price at request time even if governance updates the rate later", async () => {
+    it("stores each request-time price cap even if governance updates the rate later", async () => {
       await queue.connect(alice).requestWithdrawal(parseEther("1"));
       await expect(queue.connect(gov).setRedemptionRate(parseEther("0.9")))
         .to.emit(queue, "RedemptionRateUpdated")
@@ -85,7 +264,7 @@ describe("OldVeth2WithdrawalQueue", () => {
       await queue.connect(bob).requestWithdrawal(parseEther("2"));
     });
 
-    it("only GUARDIAN finalizes and finalizes strictly from the FIFO head", async () => {
+    it("allows GUARDIAN finalization strictly from the FIFO head", async () => {
       await expect(queue.connect(alice).finalize(1, {value: parseEther("1.1")})).to.be.reverted;
 
       await expect(queue.connect(guardian).finalize(2, {value: parseEther("3.3")}))
@@ -286,7 +465,7 @@ describe("OldVeth2WithdrawalQueue", () => {
   });
 
   describe("governance controls and recoveries", () => {
-    it("gates settings and pause controls behind GOV", async () => {
+    it("gates settings behind GOV and lets GOV pause requests", async () => {
       await expect(queue.connect(alice).setRequestLimits(parseEther("1"), parseEther("2"))).to.be.reverted;
 
       await expect(queue.connect(gov).setRequestLimits(parseEther("1"), parseEther("5")))
@@ -304,7 +483,7 @@ describe("OldVeth2WithdrawalQueue", () => {
     it("protects locked ETH and unfinalized vEth2 from recovery", async () => {
       await queue.connect(alice).requestWithdrawal(parseEther("1"));
 
-      await expect(queue.connect(gov).recoverRedeemedVeth2(gov.address, parseEther("1"))).to.be.revertedWithCustomError(
+      await expect(queue.connect(gov).recoverRedeemedVeth2(parseEther("1"))).to.be.revertedWithCustomError(
         queue,
         "InsufficientBalance",
       );
@@ -316,8 +495,8 @@ describe("OldVeth2WithdrawalQueue", () => {
         "InsufficientBalance",
       );
 
-      await queue.connect(gov).recoverRedeemedVeth2(gov.address, parseEther("1"));
-      expect(await vEth2.balanceOf(gov.address)).to.equal(parseEther("1"));
+      await queue.connect(gov).recoverRedeemedVeth2(parseEther("1"));
+      expect(await vEth2.balanceOf(SINK)).to.equal(parseEther("1"));
 
       await deployer.sendTransaction({to: queue.target, value: parseEther("0.2")});
       await queue.connect(gov).recoverEth(gov.address, parseEther("0.2"));

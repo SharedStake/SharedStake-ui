@@ -17,7 +17,7 @@ import {GranularPause} from "../lib/GranularPause.sol";
 ///      using the V2 request/finalize/claim lifecycle. Redeemed vEth2 is
 ///      escrowed here; the contract does not assume it can become the vEth2
 ///      minter and burn legacy supply. Request ownership is always the
-///      caller, and claim/cancel proceeds always return to that owner.
+///      caller. Only that owner can claim to a chosen recipient or cancel to self.
 contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPause {
     using Address for address payable;
     using SafeERC20 for IERC20;
@@ -26,7 +26,7 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
     struct WithdrawalRequest {
         address owner;
         uint256 vEth2Amount;
-        uint256 ethAmount;
+        uint256 ethAmount; // Request-time cap; replaced by the paid amount at finalization.
         uint256 requestedAt;
         bool finalized;
         bool claimed;
@@ -36,6 +36,10 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
     // -- Roles -----------------------------------------------------------------
     bytes32 public constant GOV = keccak256("GOV");
     bytes32 public constant GUARDIAN = keccak256("GUARDIAN");
+    bytes32 public constant FINALIZER = keccak256("FINALIZER");
+
+    uint256 public constant MAX_REDEMPTION_RATE = 1.5e18;
+    address public constant REDEEMED_VETH2_SINK = 0x000000000000000000000000000000000000dEaD;
 
     // -- Pause IDs -------------------------------------------------------------
     uint16 public constant PAUSE_REQUESTS = 1;
@@ -117,7 +121,9 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
 
     constructor(address vEth2, uint256 initialRedemptionRate, address gov) {
         if (vEth2 == address(0) || gov == address(0)) revert Errors.ZeroAddress();
-        if (initialRedemptionRate == 0) revert Errors.InvalidAmount();
+        if (initialRedemptionRate == 0 || initialRedemptionRate > MAX_REDEMPTION_RATE) {
+            revert Errors.InvalidAmount();
+        }
 
         VETH2 = IERC20(vEth2);
         redemptionRate = initialRedemptionRate;
@@ -125,6 +131,7 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
         _grantRole(DEFAULT_ADMIN_ROLE, gov);
         _grantRole(GOV, gov);
         _grantRole(GUARDIAN, gov);
+        _pause(PAUSE_REQUESTS);
     }
 
     // -- Request ---------------------------------------------------------------
@@ -189,9 +196,11 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
     /// @notice Finalize all non-canceled requests up to and including `lastRequestId`.
     /// @dev Enforces FIFO order by requiring finalization to start at
     ///      `lastFinalizedRequestId + 1`.
+    /// @dev Cancelled IDs are skipped in finalize at a gas cost.
     function finalize(
         uint256 lastRequestId
-    ) external payable onlyRole(GUARDIAN) nonReentrant whenNotPaused(PAUSE_FINALIZE) {
+    ) external payable nonReentrant whenNotPaused(PAUSE_FINALIZE) {
+        _requireFinalizerOrGuardian();
         uint256 fromId = lastFinalizedRequestId + 1;
         if (lastRequestId < fromId || lastRequestId >= nextRequestId) {
             revert InvalidRequestRange(fromId, lastRequestId);
@@ -204,17 +213,7 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
 
         uint256 totalEthRequired = 0;
         for (uint256 id = fromId; id <= lastRequestId; ++id) {
-            WithdrawalRequest storage req = requests[id];
-            if (req.canceled) continue;
-
-            uint256 minFinalizableTimestamp = req.requestedAt + minRequestAge;
-            if (block.timestamp < minFinalizableTimestamp) {
-                revert RequestTooYoung(id, req.requestedAt, minFinalizableTimestamp);
-            }
-
-            req.finalized = true;
-            pendingVeth2 -= req.vEth2Amount;
-            totalEthRequired += req.ethAmount;
+            totalEthRequired += _finalizeRequest(id);
         }
 
         if (msg.value < totalEthRequired) {
@@ -232,6 +231,26 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
         }
 
         emit BatchFinalized(fromId, lastRequestId, totalEthRequired);
+    }
+
+    function _requireFinalizerOrGuardian() internal view {
+        if (!hasRole(GUARDIAN, msg.sender)) _checkRole(FINALIZER, msg.sender);
+    }
+
+    function _finalizeRequest(uint256 id) internal returns (uint256) {
+        WithdrawalRequest storage req = requests[id];
+        if (req.canceled) return 0;
+
+        uint256 minFinalizableTimestamp = req.requestedAt + minRequestAge;
+        if (block.timestamp < minFinalizableTimestamp) {
+            revert RequestTooYoung(id, req.requestedAt, minFinalizableTimestamp);
+        }
+
+        uint256 liveAmount = quoteEth(req.vEth2Amount);
+        if (liveAmount < req.ethAmount) req.ethAmount = liveAmount;
+        req.finalized = true;
+        pendingVeth2 -= req.vEth2Amount;
+        return req.ethAmount;
     }
 
     /// @notice Withdraw excess ETH sent during finalize().
@@ -264,8 +283,15 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
 
     /// @notice Claim ETH for one finalized withdrawal request to the request owner.
     function claimWithdrawal(uint256 requestId) external nonReentrant {
-        uint256 ethAmount = _markClaimed(requestId);
+        uint256 ethAmount = _markClaimed(requestId, msg.sender);
         payable(msg.sender).sendValue(ethAmount);
+    }
+
+    /// @notice Claim finalized ETH to a nonzero recipient chosen by the request owner.
+    function claimWithdrawal(uint256 requestId, address recipient) external nonReentrant {
+        if (recipient == address(0)) revert Errors.ZeroAddress();
+        uint256 ethAmount = _markClaimed(requestId, recipient);
+        payable(recipient).sendValue(ethAmount);
     }
 
     /// @notice Claim ETH for multiple finalized withdrawal requests to the request owner.
@@ -274,13 +300,13 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
 
         uint256 totalEth = 0;
         for (uint256 i; i < requestIds.length; ++i) {
-            totalEth += _markClaimed(requestIds[i]);
+            totalEth += _markClaimed(requestIds[i], msg.sender);
         }
 
         payable(msg.sender).sendValue(totalEth);
     }
 
-    function _markClaimed(uint256 requestId) internal returns (uint256 ethAmount) {
+    function _markClaimed(uint256 requestId, address recipient) internal returns (uint256 ethAmount) {
         WithdrawalRequest storage req = requests[requestId];
 
         if (req.owner != msg.sender) revert NotRequestOwner(requestId, msg.sender);
@@ -293,13 +319,13 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
         lockedEther -= ethAmount;
         totalClaimedEth += ethAmount;
 
-        emit WithdrawalClaimed(msg.sender, msg.sender, requestId, ethAmount);
+        emit WithdrawalClaimed(msg.sender, recipient, requestId, ethAmount);
     }
 
     // -- Gov setters -----------------------------------------------------------
 
     function setRedemptionRate(uint256 newRate) external onlyRole(GOV) {
-        if (newRate == 0) revert Errors.InvalidAmount();
+        if (newRate == 0 || newRate > MAX_REDEMPTION_RATE) revert Errors.InvalidAmount();
         uint256 oldRate = redemptionRate;
         redemptionRate = newRate;
         emit RedemptionRateUpdated(oldRate, newRate);
@@ -322,11 +348,13 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
         emit FinalizeLimitsUpdated(newMaxRequestsPerFinalize, newMinRequestAge);
     }
 
-    function togglePause(uint16 func) external onlyRole(GOV) {
+    function togglePause(uint16 func) external {
         bool isPaused = paused[func];
         if (isPaused) {
+            _checkRole(GOV, msg.sender);
             _unpause(func);
         } else {
+            if (func != PAUSE_REQUESTS || !hasRole(GUARDIAN, msg.sender)) _checkRole(GOV, msg.sender);
             _pause(func);
         }
     }
@@ -340,13 +368,12 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
         emit EthRecovered(to, amount);
     }
 
-    /// @notice Recover vEth2 that has already been finalized and can no longer be canceled.
-    function recoverRedeemedVeth2(address to, uint256 amount) external onlyRole(GOV) nonReentrant {
-        if (to == address(0)) revert Errors.ZeroAddress();
+    /// @notice Send finalized vEth2 that can no longer be canceled to the fixed dead sink.
+    function recoverRedeemedVeth2(uint256 amount) external onlyRole(GOV) nonReentrant {
         uint256 recoverable = VETH2.balanceOf(address(this)) - pendingVeth2;
         if (amount > recoverable) revert Errors.InsufficientBalance();
-        VETH2.safeTransfer(to, amount);
-        emit RedeemedVeth2Recovered(to, amount);
+        VETH2.safeTransfer(REDEEMED_VETH2_SINK, amount);
+        emit RedeemedVeth2Recovered(REDEEMED_VETH2_SINK, amount);
     }
 
     // -- Views -----------------------------------------------------------------

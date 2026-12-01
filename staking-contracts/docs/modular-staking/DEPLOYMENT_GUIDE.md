@@ -27,7 +27,7 @@ This guide documents the deployment sequence for the SharedStake V2 modular stak
 | 19  | 019_institutionalPolicyRegistry.ts | InstitutionalPolicyRegistry | V2_GOVERNANCE_ADDRESS                                                     | Optional module policy gates                                                                                      |
 | 20  | 020_operatorRegistry.ts            | OperatorRegistry            | V2_GOVERNANCE_ADDRESS, V2_SGT_ADDRESS                                     | Sets default bond config, optional NFT credit, grants CALLER to ValidatorModule                                   |
 | 21  | 021_migrationHelper.ts             | MigrationHelper             | V2_GOVERNANCE_ADDRESS                                                     | Deploys non-custodial migration signal helper for router replacement notices                                      |
-| 22  | 022_oldVeth2WithdrawalQueue.ts     | OldVeth2WithdrawalQueue     | V2_GOVERNANCE_ADDRESS, V2_OLD_VETH2_ADDRESS, V2_OLD_VETH2_REDEMPTION_RATE | Deploys standalone FIFO queue for legacy vEth2 redemptions                                                        |
+| 23  | 023_oldVeth2WithdrawalQueue.ts     | OldVeth2WithdrawalQueue     | V2_GOV_ADDRESS, V2_OLD_VETH2_ADDRESS, V2_OLD_VETH2_REDEMPTION_RATE | Deploys standalone FIFO queue for legacy vEth2 redemptions                                                        |
 
 ## Environment Variables
 
@@ -41,7 +41,7 @@ This guide documents the deployment sequence for the SharedStake V2 modular stak
 - `V2_OPERATOR_NFT_SGT_CREDIT`: optional SGT-denominated credit per locked NFT
 - `V2_WRAPPER_SEED_AMOUNT`: optional stToken seed for `StTokenERC4626Wrapper`, default `0.001` on non-local networks. Set to `0` only for an intentionally unseeded wrapper deployment.
 - `V2_OLD_VETH2_ADDRESS`: legacy vEth2 token address for non-local old-vEth2 queue deployments
-- `V2_OLD_VETH2_REDEMPTION_RATE`: old vEth2 ETH redemption rate scaled by 1e18
+- `V2_OLD_VETH2_REDEMPTION_RATE`: old vEth2 ETH redemption rate scaled by 1e18, in `(0, 1.5e18]`
 
 ## Deployment Commands
 
@@ -111,8 +111,19 @@ npx hardhat deploy --network mainnet --tags modular-staking
 ### OldVeth2WithdrawalQueue Roles
 
 - **GOV**: Updates redemption rate, request/finalize limits, pause state, and recovery of unlocked assets
-- **GUARDIAN**: Finalizes FIFO request ranges by funding ETH owed to legacy vEth2 redeemers; it cannot claim or redirect user proceeds
+- **GUARDIAN**: Finalizes FIFO request ranges and may pause new requests; only GOV can unpause requests
+- **FINALIZER**: Funds and finalizes FIFO request ranges, without pause or governance powers
 - **DEFAULT_ADMIN_ROLE**: Governance
+
+Deploy `023_oldVeth2WithdrawalQueue.ts` explicitly with `--tags oldVeth2WithdrawalQueue`; it is excluded from the shared `modular-staking` tag and is not a dependency of `015_governanceHandover.ts`. Handover includes the queue only if its deployment exists. Deploy the queue before running handover for it.
+
+Non-local deployment requires an explicit legacy token and redemption rate, and governance through `V2_GOV_ADDRESS` (or `GOV_ADDRESS` / `GOVERNANCE_ADDRESS`). The script reads the token's `minter()` and aborts unless that minter reports `paused() == true`. The queue's liability is `vEth2.totalSupply() * redemptionRate / 1e18`; the vEth2 minter must stay paused so fresh supply cannot increase that liability. Local deployments may use the mock token and a 1:1 rate.
+
+Requests start **paused**. Confirm the token, liability calculation, rate and funding before GOV enables requests. Each request stores its request-time quote as a cap; finalization pays the minimum of that cap and the quote at the redemption rate current at finalization. `BatchFinalized` emits the total paid amount, and excess funding becomes a pull refund. Cancelled IDs are skipped in FIFO order at a gas cost.
+
+For queue handover, configure the keeper through `V2_KEEPER_ADDRESS`, falling back to `KEEPER_ADDRESS` or a named `keeper` account (local-only default: deployer). Handover grants the keeper `FINALIZER` before governance roles are revoked. Timelock GUARDIAN is granted before removing the old guardian, preserving last-guardian protection. Finalization can then run directly from the keeper without a timelock proposal.
+
+Only a request owner may cancel or claim. Cancellation returns escrow to the owner. `claimWithdrawal(requestId)` claims to self; `claimWithdrawal(requestId, recipient)` lets the owner select a nonzero recipient. Both claim paths are non-reentrant. `recoverRedeemedVeth2(amount)` sends only unlocked vEth2 to `0x000000000000000000000000000000000000dEaD`; it cannot redirect tokens or consume pending escrow. ETH recovery also excludes locked claims and pending finalize refunds.
 
 ### Withdrawal Queue Ownership Invariant
 
@@ -134,7 +145,7 @@ After deployment, verify the following:
 8. MigrationHelper references the active StakingRouter and governance
 9. All DEFAULT_ADMIN_ROLE and GOV roles are transferred to Timelock
 10. WithdrawalQueueV2 rejects request owner reassignment and allows only request owners to claim finalized ETH
-11. OldVeth2WithdrawalQueue points at the legacy vEth2 token, uses the approved redemption rate, allows only request owners to cancel/claim back to themselves, and cannot recover locked ETH, pending finalize refunds, or unfinalized vEth2
+11. OldVeth2WithdrawalQueue points at the legacy vEth2 token with its minter paused, starts requests paused, uses a rate in `(0, 1.5e18]`, grants FINALIZER to the configured keeper, allows only owners to cancel or choose claim recipients, and protects locked ETH, pending refunds, and unfinalized vEth2 from recovery
 12. StTokenERC4626Wrapper is seeded on non-local deployments unless governance explicitly set `V2_WRAPPER_SEED_AMOUNT=0`; the deployer must hold enough stToken to complete that seed deposit
 
 ## UUPS Proxy Upgrade Operational Requirements

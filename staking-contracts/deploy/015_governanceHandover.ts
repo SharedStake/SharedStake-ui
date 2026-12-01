@@ -117,7 +117,10 @@ const func: DeployFunction = async hre => {
     const deployment = await hre.deployments.getOrNull(deploymentName);
     if (!deployment) continue;
 
-    const contract = await hre.ethers.getContractAt(ACCESS_CONTROL_ABI, deployment.address, govSigner);
+    const abi = deploymentName === "OldVeth2WithdrawalQueue"
+      ? [...ACCESS_CONTROL_ABI, "function FINALIZER() view returns (bytes32)"]
+      : ACCESS_CONTROL_ABI;
+    const contract = await hre.ethers.getContractAt(abi, deployment.address, govSigner);
     const defaultAdminRole = await contract.DEFAULT_ADMIN_ROLE();
     const signerIsDefaultAdmin = await contract.hasRole(defaultAdminRole, gov);
 
@@ -134,6 +137,14 @@ const func: DeployFunction = async hre => {
     }
 
     console.log(`  ${deploymentName}: migrating roles to timelock...`);
+    if (deploymentName === "OldVeth2WithdrawalQueue") {
+      const keeper = process.env.V2_KEEPER_ADDRESS?.trim() || process.env.KEEPER_ADDRESS?.trim()
+        || accounts.keeper?.address || (isLocal ? accounts.deployer.address : undefined);
+      if (!keeper || !hre.ethers.isAddress(keeper) || keeper === hre.ethers.ZeroAddress) {
+        throw new Error("OldVeth2WithdrawalQueue: configure V2_KEEPER_ADDRESS or KEEPER_ADDRESS before handover");
+      }
+      await grantRoleIfNeeded(contract, await contract.FINALIZER(), keeper, "OldVeth2WithdrawalQueue.FINALIZER");
+    }
     await grantRoleIfNeeded(contract, defaultAdminRole, timelock, "DEFAULT_ADMIN_ROLE");
 
     let govRole: string | undefined;
@@ -218,5 +229,4 @@ func.dependencies = [
   "operator-registry",
   "migration",
   "governance",
-  "oldVeth2WithdrawalQueue",
 ];
