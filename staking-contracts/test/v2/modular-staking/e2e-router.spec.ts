@@ -21,6 +21,7 @@ import {ethers, upgrades} from "hardhat";
 import {expect} from "chai";
 import {parseEther, ZeroAddress} from "ethers";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
+import {finalizeFunded} from "./helpers/queueFunding";
 
 const SOLO = ethers.keccak256(ethers.toUtf8Bytes("E2E_ROUTER_SOLO"));
 
@@ -204,7 +205,7 @@ describe("StakingRouter E2E (SharedStake V2 modular)", () => {
 
   // ── Step 9: Guardian finalizes ─────────────────────────────────────────────
   it("Step 9: Gov finalizes the request with sufficient ETH", async () => {
-    await withdrawalQueue.connect(gov).finalize(1, {value: parseEther("1.1")});
+    await finalizeFunded(withdrawalQueue, gov, 1, parseEther("1.1"));
     const req = await withdrawalQueue.getRequest(1);
     expect(req.finalized).to.be.true;
     expect(req.ethAmount).to.be.gt(0n);

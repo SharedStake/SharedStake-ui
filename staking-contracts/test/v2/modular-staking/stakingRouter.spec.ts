@@ -1097,8 +1097,8 @@ describe("StakingRouter", () => {
       await queue.connect(alice).requestWithdrawals([parseEther("1")], alice.address);
 
       const request = await queue.getRequest(1);
-      expect(request.ethAmount).to.equal(parseEther("1"));
-      expect(await stToken.totalPooledEther()).to.equal(0n);
+      expect(request.ethCap).to.equal(parseEther("1"));
+      expect(await stToken.totalPooledEther()).to.equal(parseEther("1"));
       expect(await router.moduleAccountedEth(LST_MOD)).to.equal(parseEther("1"));
     });
 

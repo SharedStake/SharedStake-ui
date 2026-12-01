@@ -23,6 +23,7 @@ import {ethers} from "hardhat";
 import {expect} from "chai";
 import {parseEther, ZeroAddress} from "ethers";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
+import {finalizeFunded} from "./helpers/queueFunding";
 
 // ── Deterministic PRNG ────────────────────────────────────────────────────────
 // Mulberry32: small, fast, deterministic. We avoid Math.random() so failures
@@ -259,9 +260,9 @@ describe("SharedStake V2 Mandatory Scenario Tests", () => {
             let totalRequired = 0n;
             for (let id = lastFinalized + 1n; id <= next - 1n; id++) {
               const r = await queue.getRequest(id);
-              totalRequired += r.ethAmount;
+              totalRequired += r.ethCap;
             }
-            await queue.connect(gov).finalize(next - 1n, {value: totalRequired});
+            await finalizeFunded(queue, gov, next - 1n, totalRequired);
           }
         } else {
           // Claim a finalized-but-unclaimed request for `user`, if any.
@@ -295,9 +296,9 @@ describe("SharedStake V2 Mandatory Scenario Tests", () => {
       let totalToFinalize = 0n;
       for (let id = 1n; id <= 4n; id++) {
         const r = await queue.getRequest(id);
-        totalToFinalize += r.ethAmount;
+        totalToFinalize += r.ethCap;
       }
-      await queue.connect(gov).finalize(4, {value: totalToFinalize});
+      await finalizeFunded(queue, gov, 4, totalToFinalize);
 
       let totalClaimed = 0n;
       for (let id = 1; id <= 3; id++) {
@@ -359,8 +360,8 @@ describe("SharedStake V2 Mandatory Scenario Tests", () => {
       // t3b: queue surface is unaffected — gov can still finalize and users can claim.
       const aliceReq = await queue.getRequest(1);
       const bobReq = await queue.getRequest(2);
-      const totalToFinalize = aliceReq.ethAmount + bobReq.ethAmount;
-      await queue.connect(gov).finalize(2, {value: totalToFinalize});
+      const totalToFinalize = aliceReq.ethCap + bobReq.ethCap;
+      await finalizeFunded(queue, gov, 2, totalToFinalize);
 
       const aliceEthBefore = await ethers.provider.getBalance(alice.address);
       const tx1 = await queue.connect(alice).claimWithdrawal(1, alice.address);
@@ -416,7 +417,7 @@ describe("SharedStake V2 Mandatory Scenario Tests", () => {
       // Unpause and finalize/claim — the request must settle correctly.
       await stakingCore.connect(gov).unpause(PAUSE_SUBMIT);
       const r = await queue.getRequest(1);
-      await queue.connect(gov).finalize(1, {value: r.ethAmount});
+      await finalizeFunded(queue, gov, 1, r.ethCap);
       const ethBefore = await ethers.provider.getBalance(alice.address);
       const tx = await queue.connect(alice).claimWithdrawal(1, alice.address);
       const rc = await tx.wait();
@@ -448,8 +449,8 @@ describe("SharedStake V2 Mandatory Scenario Tests", () => {
      * Invariants checked at each step:
      *   - totalSupply == totalPooledEther
      *   - No fee shares are minted on the slash report
-     *   - Bob's pre-slash queued ethAmount remains exactly what was locked at
-     *     request time (queue locks ethAmount at request, not at finalize)
+     *   - Bob's pre-slash queued ethCap stays the upper bound set at
+     *     request time (payout at finalize is min(cap, share value))
      *   - Queue stays solvent
      *   - totalShares is monotonically non-decreasing (slashes do NOT burn shares,
      *     only reduce pool); strictly: only burnShares from withdrawal can reduce it
@@ -478,7 +479,7 @@ describe("SharedStake V2 Mandatory Scenario Tests", () => {
       await queue.connect(bob).requestWithdrawals([bobReqAmount], bob.address);
       const bobReqIdPreSlash = 1;
       const bobReqPreSlash = await queue.getRequest(bobReqIdPreSlash);
-      const bobLockedEth = bobReqPreSlash.ethAmount;
+      const bobLockedEth = bobReqPreSlash.ethCap;
       await assertSupplyEqualsPool();
       await assertQueueSolvent();
 
@@ -504,11 +505,10 @@ describe("SharedStake V2 Mandatory Scenario Tests", () => {
       expect(await stToken.sharesOf(treasury.address)).to.equal(treasurySharesBeforeSlash);
       expect(await stToken.sharesOf(operator.address)).to.equal(operatorSharesBeforeSlash);
 
-      // Bob's pre-slash request keeps its locked ethAmount (queue locks at
-      // request time, not at finalize). This is contract-defined behavior;
-      // we assert it explicitly so a regression in lock semantics is caught.
+      // Bob's pre-slash request keeps its ethCap (an upper bound). The payout is
+      // min(cap, value of the escrowed shares at finalize), so Bob shares the slash.
       const bobReqPostSlash = await queue.getRequest(bobReqIdPreSlash);
-      expect(bobReqPostSlash.ethAmount).to.equal(bobLockedEth);
+      expect(bobReqPostSlash.ethCap).to.equal(bobLockedEth);
 
       // ── t3: Carol deposits at the slashed rate ────────────────────────────
       await stakingCore.connect(carol).submit(ZeroAddress, {value: parseEther("4")});
@@ -535,26 +535,30 @@ describe("SharedStake V2 Mandatory Scenario Tests", () => {
       const daveReqId = 2;
       const daveReq = await queue.getRequest(daveReqId);
       // Dave's locked eth equals the post-slash share value of 1 stETH (~1 ETH).
-      expect(daveReq.ethAmount).to.be.closeTo(parseEther("1"), parseEther("0.01"));
+      expect(daveReq.ethCap).to.be.closeTo(parseEther("1"), parseEther("0.01"));
 
       // ── t5: Finalize and claim for both Bob and Dave ──────────────────────
-      const totalEthRequired = bobReqPostSlash.ethAmount + daveReq.ethAmount;
-      await queue.connect(gov).finalize(2, {value: totalEthRequired});
+      const totalEthRequired = bobReqPostSlash.ethCap + daveReq.ethCap;
+      await finalizeFunded(queue, gov, 2, totalEthRequired);
       await assertQueueSolvent();
+      const bobPaid = (await queue.getRequest(bobReqIdPreSlash)).ethAmount;
+      const davePaid = (await queue.getRequest(daveReqId)).ethAmount;
+      expect(bobPaid).to.be.lt(bobReqPostSlash.ethCap); // slashed between request and finalize
+      expect(davePaid).to.be.lte(daveReq.ethCap);
 
       const bobBefore = await ethers.provider.getBalance(bob.address);
       const tx1 = await queue.connect(bob).claimWithdrawal(bobReqIdPreSlash, bob.address);
       const r1 = await tx1.wait();
       const gas1 = r1!.gasUsed * r1!.gasPrice;
       const bobAfter = await ethers.provider.getBalance(bob.address);
-      expect(bobAfter + gas1 - bobBefore).to.equal(bobReqPostSlash.ethAmount);
+      expect(bobAfter + gas1 - bobBefore).to.equal(bobPaid);
 
       const daveBefore = await ethers.provider.getBalance(dave.address);
       const tx2 = await queue.connect(dave).claimWithdrawal(daveReqId, dave.address);
       const r2 = await tx2.wait();
       const gas2 = r2!.gasUsed * r2!.gasPrice;
       const daveAfter = await ethers.provider.getBalance(dave.address);
-      expect(daveAfter + gas2 - daveBefore).to.equal(daveReq.ethAmount);
+      expect(daveAfter + gas2 - daveBefore).to.equal(davePaid);
 
       // ── Final invariants ──────────────────────────────────────────────────
       await assertSupplyEqualsPool();

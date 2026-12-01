@@ -190,18 +190,21 @@ describe("modular-staking role/access sweep", () => {
       expect(await queue.getRoleAdmin(await queue.GOV())).to.equal(defaultAdmin);
       expect(await queue.getRoleAdmin(await queue.ORACLE())).to.equal(defaultAdmin);
       expect(await queue.getRoleAdmin(await queue.GUARDIAN())).to.equal(defaultAdmin);
+      expect(await queue.getRoleAdmin(await queue.FINALIZER())).to.equal(defaultAdmin);
     });
 
     it("enforces role checks for finalize/updateModeFromOracle/bunker setters", async () => {
       const block = await ethers.provider.getBlock("latest");
       const ts = BigInt(block!.timestamp);
 
-      await expect(queue.connect(outsider).finalize(1, {value: parseEther("1")})).to.be.reverted;
+      await expect(queue.connect(outsider).finalize(1)).to.be.reverted;
       await expect(queue.connect(outsider).updateModeFromOracle(true, ts)).to.be.reverted;
       await expect(queue.connect(outsider).setBunkerMaxRequestsPerFinalize(2)).to.be.reverted;
       await expect(queue.connect(outsider).setBunkerMinRequestAge(60)).to.be.reverted;
 
-      await expect(queue.connect(guardian).finalize(1, {value: parseEther("1")})).to.not.be.reverted;
+      await queue.connect(gov).setFunder(gov.address, true);
+      await queue.connect(gov).receiveFunding({value: parseEther("1")});
+      await expect(queue.connect(guardian).finalize(1)).to.not.be.reverted;
       await expect(queue.connect(oracle).updateModeFromOracle(true, ts)).to.not.be.reverted;
       await expect(queue.connect(gov).setBunkerMaxRequestsPerFinalize(2)).to.not.be.reverted;
       await expect(queue.connect(gov).setBunkerMinRequestAge(60)).to.not.be.reverted;

@@ -13,6 +13,7 @@ import {ethers} from "hardhat";
 import {expect} from "chai";
 import {parseEther, ZeroAddress} from "ethers";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
+import {finalizeFunded} from "./helpers/queueFunding";
 
 describe("WithdrawalQueueV2", () => {
   let deployer: SignerWithAddress,
@@ -56,7 +57,7 @@ describe("WithdrawalQueueV2", () => {
   // ── Request ──────────────────────────────────────────────────────────────────
 
   describe("requestWithdrawals()", () => {
-    it("burns stToken shares and emits WithdrawalRequested", async () => {
+    it("escrows stToken shares at the queue (pool unchanged) and emits WithdrawalRequested", async () => {
       const sharesBefore = await stToken.sharesOf(alice.address);
 
       const tx = await queue.connect(alice).requestWithdrawals([parseEther("1")], alice.address);
@@ -64,19 +65,23 @@ describe("WithdrawalQueueV2", () => {
 
       const sharesAfter = await stToken.sharesOf(alice.address);
       expect(sharesAfter).to.be.lt(sharesBefore);
+      expect(await stToken.sharesOf(queue.target)).to.equal(sharesBefore - sharesAfter);
 
       await expect(tx).to.emit(queue, "WithdrawalRequested");
     });
 
-    it("increments pendingEther by request ETH value", async () => {
-      const pendingBefore = await queue.pendingEther();
+    it("increments pendingCap by the request ethCap and keeps the pool unchanged", async () => {
+      const pendingBefore = await queue.pendingCap();
+      const pooledBefore = await stToken.totalPooledEther();
 
       await queue.connect(alice).requestWithdrawals([parseEther("1")], alice.address);
 
-      const pendingAfter = await queue.pendingEther();
+      const pendingAfter = await queue.pendingCap();
       expect(pendingAfter).to.be.gt(pendingBefore);
       const req = await queue.getRequest(1);
-      expect(pendingAfter - pendingBefore).to.be.closeTo(req.ethAmount, parseEther("0.001"));
+      expect(pendingAfter - pendingBefore).to.equal(req.ethCap);
+      expect(await queue.pendingEther()).to.equal(pendingAfter);
+      expect(await stToken.totalPooledEther()).to.equal(pooledBefore);
     });
 
     it("assigns sequential request IDs starting at 1", async () => {
@@ -121,65 +126,82 @@ describe("WithdrawalQueueV2", () => {
       await queue.connect(alice).requestWithdrawals([parseEther("1"), parseEther("2")], alice.address);
     });
 
-    it("only GUARDIAN can finalize", async () => {
-      await expect(queue.connect(alice).finalize(1, {value: parseEther("1")})).to.be.reverted;
+    it("only GUARDIAN or FINALIZER can finalize", async () => {
+      await expect(queue.connect(alice).finalize(1)).to.be.revertedWithCustomError(queue, "NotFinalizer");
+      await queue.connect(gov).grantRole(await queue.FINALIZER(), alice.address);
+      await queue.connect(gov).setFunder(gov.address, true);
+      await queue.connect(gov).receiveFunding({value: parseEther("1")});
+      await expect(queue.connect(alice).finalize(1)).to.emit(queue, "BatchFinalized");
     });
 
-    it("decrements pendingEther by finalized ETH amount", async () => {
-      const pendingBefore = await queue.pendingEther();
+    it("decrements pendingCap by the finalized caps and pays the paid amount from funding", async () => {
+      const pendingBefore = await queue.pendingCap();
 
-      await queue.connect(gov).finalize(2, {value: parseEther("3")});
+      await finalizeFunded(queue, gov, 2, parseEther("3"));
 
-      const pendingAfter = await queue.pendingEther();
+      const pendingAfter = await queue.pendingCap();
       expect(pendingAfter).to.be.lt(pendingBefore);
       const req1 = await queue.getRequest(1);
       const req2 = await queue.getRequest(2);
       const totalEth = req1.ethAmount + req2.ethAmount;
-      expect(pendingBefore - pendingAfter).to.be.closeTo(totalEth, parseEther("0.001"));
+      expect(pendingBefore - pendingAfter).to.equal(req1.ethCap + req2.ethCap);
+      expect(await queue.lockedEther()).to.equal(totalEth);
+      expect(await queue.fundedEther()).to.equal(parseEther("3") - totalEth);
     });
 
     it("GUARDIAN (gov) can finalize a batch", async () => {
-      await expect(queue.connect(gov).finalize(2, {value: parseEther("3")})).to.emit(queue, "BatchFinalized");
+      await expect(finalizeFunded(queue, gov, 2, parseEther("3"))).to.emit(queue, "BatchFinalized");
     });
 
     it("finalizes correct ETH per request at 1:1 rate", async () => {
-      await queue.connect(gov).finalize(2, {value: parseEther("3")});
+      await finalizeFunded(queue, gov, 2, parseEther("3"));
 
       const req1 = await queue.getRequest(1);
       const req2 = await queue.getRequest(2);
 
-      // ethAmount is locked at request time. At bootstrap, 1 share = 1 wei, so ethAmount ≈ stToken amount.
+      // ethAmount is the paid amount: min(ethCap, share value at finalize). Rate is unchanged, so paid == cap.
       expect(req1.ethAmount).to.be.closeTo(parseEther("1"), parseEther("0.001"));
       expect(req2.ethAmount).to.be.closeTo(parseEther("2"), parseEther("0.001"));
     });
 
     it("reverts if insufficient ETH provided", async () => {
-      await expect(queue.connect(gov).finalize(1, {value: parseEther("0.0001")})).to.be.revertedWithCustomError(
+      await expect(finalizeFunded(queue, gov, 1, parseEther("0.0001"))).to.be.revertedWithCustomError(
         queue,
-        "InsufficientFinalizeEth",
+        "InsufficientFunding",
       );
     });
 
-    it("returns excess ETH to caller", async () => {
-      const govBefore = await ethers.provider.getBalance(gov.address);
+    it("excess funding stays funded (no refund path) and recoverEth cannot take it", async () => {
+      await finalizeFunded(queue, gov, 1, parseEther("2"));
 
-      const tx = await queue.connect(gov).finalize(1, {value: parseEther("2")});
-      const receipt = await tx.wait();
-      const gasUsed1 = receipt!.gasUsed * receipt!.gasPrice;
+      expect(await queue.fundedEther()).to.equal(parseEther("1"));
+      expect(await queue.lockedEther()).to.equal(parseEther("1"));
+      expect(queue.interface.getFunction("withdrawRefund")).to.equal(null);
+      await expect(queue.connect(gov).recoverEth(gov.address, 1n)).to.be.revertedWithCustomError(
+        queue,
+        "InsufficientBalance",
+      );
+    });
 
-      // Excess ETH stored in pendingRefunds — gov must withdraw it
-      const tx2 = await queue.connect(gov).withdrawRefund();
-      const receipt2 = await tx2.wait();
-      const gasUsed2 = receipt2!.gasUsed * receipt2!.gasPrice;
+    it("finalize is not payable and receiveFunding is funder-only", async () => {
+      await expect(queue.connect(gov).finalize(1, {value: 1n})).to.be.reverted;
+      await expect(queue.connect(alice).receiveFunding({value: 1n})).to.be.revertedWithCustomError(
+        queue,
+        "NotFunder",
+      );
+    });
 
-      const govAfter = await ethers.provider.getBalance(gov.address);
-      // Gov paid ~1 ETH (finalized) + gas on both txs, got ~1 ETH back via withdrawRefund.
-      expect(govBefore - govAfter - gasUsed1 - gasUsed2).to.be.closeTo(parseEther("1"), parseEther("0.01"));
+    it("recoverEth can take plain transfers but not funded or locked ETH", async () => {
+      await finalizeFunded(queue, gov, 1, parseEther("1"));
+      await alice.sendTransaction({to: queue.target, value: parseEther("0.5")});
+      expect(await queue.fundedEther()).to.equal(0n);
+      await queue.connect(gov).recoverEth(gov.address, parseEther("0.5"));
+      await expect(queue.connect(gov).recoverEth(gov.address, 1n)).to.be.reverted;
     });
 
     it("reverts on invalid request range", async () => {
       // nextRequestId is 3; requesting to finalize id 5 (doesn't exist) should revert.
-      await expect(queue.connect(gov).finalize(5, {value: parseEther("5")})).to.be.revertedWithCustomError(
+      await expect(finalizeFunded(queue, gov, 5, parseEther("5"))).to.be.revertedWithCustomError(
         queue,
         "InvalidRequestRange",
       );
@@ -220,12 +242,12 @@ describe("WithdrawalQueueV2", () => {
       const ts = (await ethers.provider.getBlock("latest"))!.timestamp;
       await queue.connect(oracle).updateModeFromOracle(true, ts);
 
-      await expect(queue.connect(gov).finalize(3, {value: parseEther("3")})).to.be.revertedWithCustomError(
+      await expect(finalizeFunded(queue, gov, 3, parseEther("3"))).to.be.revertedWithCustomError(
         queue,
         "BunkerBatchTooLarge",
       );
 
-      await expect(queue.connect(gov).finalize(2, {value: parseEther("2")})).to.be.revertedWithCustomError(
+      await expect(finalizeFunded(queue, gov, 2, parseEther("2"))).to.be.revertedWithCustomError(
         queue,
         "RequestTooYoung",
       );
@@ -235,7 +257,7 @@ describe("WithdrawalQueueV2", () => {
       const ts2 = (await ethers.provider.getBlock("latest"))!.timestamp;
       await queue.connect(oracle).updateModeFromOracle(true, ts2);
 
-      await expect(queue.connect(gov).finalize(2, {value: parseEther("2")})).to.emit(queue, "BatchFinalized");
+      await expect(finalizeFunded(queue, gov, 2, parseEther("2"))).to.emit(queue, "BatchFinalized");
     });
 
     it("keeps turbo mode finalize behavior unaffected", async () => {
@@ -246,12 +268,12 @@ describe("WithdrawalQueueV2", () => {
       const ts = (await ethers.provider.getBlock("latest"))!.timestamp;
       await queue.connect(oracle).updateModeFromOracle(false, ts); // TURBO
 
-      await expect(queue.connect(gov).finalize(2, {value: parseEther("2")})).to.emit(queue, "BatchFinalized");
+      await expect(finalizeFunded(queue, gov, 2, parseEther("2"))).to.emit(queue, "BatchFinalized");
     });
 
     it("keeps claims available for already finalized requests in bunker mode", async () => {
       await queue.connect(alice).requestWithdrawals([parseEther("1")], alice.address);
-      await queue.connect(gov).finalize(1, {value: parseEther("1")});
+      await finalizeFunded(queue, gov, 1, parseEther("1"));
 
       await queue.connect(gov).setBunkerMaxRequestsPerFinalize(1);
       await queue.connect(gov).setBunkerMinRequestAge(365 * 24 * 60 * 60);
@@ -270,7 +292,7 @@ describe("WithdrawalQueueV2", () => {
   describe("claimWithdrawal()", () => {
     beforeEach(async () => {
       await queue.connect(alice).requestWithdrawals([parseEther("1")], alice.address);
-      await queue.connect(gov).finalize(1, {value: parseEther("1")});
+      await finalizeFunded(queue, gov, 1, parseEther("1"));
     });
 
     it("claim delivers ETH to recipient", async () => {
@@ -319,7 +341,7 @@ describe("WithdrawalQueueV2", () => {
       await queue.connect(alice).requestWithdrawals(amounts, alice.address);
 
       const ethProvided = parseEther("3");
-      await queue.connect(gov).finalize(3, {value: ethProvided});
+      await finalizeFunded(queue, gov, 3, ethProvided);
 
       let totalClaimed = 0n;
       for (let id = 1; id <= 3; id++) {
@@ -337,7 +359,7 @@ describe("WithdrawalQueueV2", () => {
   describe("claimWithdrawals() batch", () => {
     it("claims multiple requests atomically", async () => {
       await queue.connect(alice).requestWithdrawals([parseEther("1"), parseEther("1")], alice.address);
-      await queue.connect(gov).finalize(2, {value: parseEther("2")});
+      await finalizeFunded(queue, gov, 2, parseEther("2"));
 
       const aliceBefore = await ethers.provider.getBalance(alice.address);
       await queue.connect(alice).claimWithdrawals([1, 2], alice.address);
@@ -364,7 +386,7 @@ describe("WithdrawalQueueV2", () => {
 
     it("decreases after claims", async () => {
       await queue.connect(alice).requestWithdrawals([parseEther("1")], alice.address);
-      await queue.connect(gov).finalize(1, {value: parseEther("1")});
+      await finalizeFunded(queue, gov, 1, parseEther("1"));
 
       const beforeClaim = await queue.totalUnclaimedEther();
       await queue.connect(alice).claimWithdrawal(1, alice.address);
