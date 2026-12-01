@@ -274,7 +274,9 @@ contract AccountingHandler is Test {
   /// Forced TRUTHFUL report at the current block. Skipped (not armed) when the truthful report would
   /// exceed the gain cap (carry case, covered by the hardhat spec). A net loss above the loss cap gets a
   /// GUARDIAN override first.
-  function forcedReport() external rateGuard(false) {
+  // Reports are the one place the share rate may move (I4), so no rateGuard here.
+  function forcedReport() external {
+    i2Armed = false;
     if (mod.depositedValidatorCount() == 0) return;
     vm.warp(block.timestamp + 1 hours);
     uint256 prior = router.moduleBeaconBalance(SOLO);
