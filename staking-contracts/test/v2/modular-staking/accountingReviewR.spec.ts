@@ -355,6 +355,36 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       expect(await st.hasRole(MINTER, c.routerAddr)).to.eq(true);
     });
 
+    it("credit follows the oracle's smaller cumulative figure, never the module's larger receipts", async () => {
+      const c: Ctx = await setupAccounting();
+      await c.submit(c.a, E("64"));
+      await c.deposit32(2);
+      await c.report(2, E("64"), 0n);
+      await c.addEth(c.vmAddr, E("2")); // module really received 2 (absorbed at the next report)
+      const p0 = await c.pooled();
+      await c.report(2, E("64"), E("1")); // oracle attests only 1 so far
+      expect(await c.pooled()).to.eq(p0 + E("1"));
+      await c.report(2, E("64"), E("1")); // same cumulative figure: nothing more
+      expect(await c.pooled()).to.eq(p0 + E("1"));
+      await c.report(2, E("64"), E("2")); // oracle catches up: the remainder
+      expect(await c.pooled()).to.eq(p0 + E("2"));
+      await c.assertI1();
+    });
+
+    it("a report at the same reference time is rejected even when sent straight from the module", async () => {
+      const c: Ctx = await setupAccounting();
+      const routerFull = await ethers.getContractAt("StakingRouter", c.routerAddr);
+      await c.submit(c.a, E("32"));
+      await c.deposit32(1);
+      const ts = await c.report(1, E("32"), 0n);
+      const p0 = await c.pooled();
+      await expect(c.vm.connect(c.oracle).reportBeacon(1, E("33"), 0n, ts)).to.be.revertedWithCustomError(
+        routerFull,
+        "InvalidReportRefTimestamp",
+      );
+      expect(await c.pooled()).to.eq(p0);
+    });
+
     it("the queue request pause really blocks requests; GOV clearing restores them", async () => {
       const c: Ctx = await setupAccounting();
       const q: any = await ethers.getContractAt(
