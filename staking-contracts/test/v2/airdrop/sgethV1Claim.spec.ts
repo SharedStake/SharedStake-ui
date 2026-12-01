@@ -106,6 +106,63 @@ describe("SgEthV1Claim", () => {
     expect(await claimToken.balanceOf(bob.address)).to.equal(parseEther("1"));
   });
 
+  describe("allowance-based burn with transfers disabled", () => {
+    const burnAmount = parseEther("4");
+    beforeEach(async () => {
+      await claimToken.connect(alice).claim(0, alice.address, claims[0].amount, proofFor(0));
+    });
+
+    it("lets a holder approve and a spender burnFrom", async () => {
+      await claimToken.connect(alice).approve(bob.address, burnAmount);
+      expect(await claimToken.allowance(alice.address, bob.address)).to.equal(burnAmount);
+      await claimToken.connect(bob).burnFrom(alice.address, burnAmount);
+      expect(await claimToken.balanceOf(alice.address)).to.equal(claims[0].amount - burnAmount);
+      expect(await claimToken.totalSupply()).to.equal(claims[0].amount - burnAmount);
+      expect(await claimToken.allowance(alice.address, bob.address)).to.equal(0n);
+    });
+
+    it("reverts burnFrom without allowance", async () => {
+      await expect(claimToken.connect(bob).burnFrom(alice.address, burnAmount)).to.be.revertedWith(
+        "ERC20: insufficient allowance",
+      );
+    });
+
+    it("lets a holder burn their own balance", async () => {
+      await claimToken.connect(alice).burn(burnAmount);
+      expect(await claimToken.balanceOf(alice.address)).to.equal(claims[0].amount - burnAmount);
+      expect(await claimToken.totalSupply()).to.equal(claims[0].amount - burnAmount);
+    });
+
+    it("still blocks transfer and transferFrom", async () => {
+      await claimToken.connect(alice).approve(bob.address, burnAmount);
+      await expect(claimToken.connect(alice).transfer(bob.address, 1)).to.be.revertedWithCustomError(
+        claimToken,
+        "TransfersDisabled",
+      );
+      await expect(
+        claimToken.connect(bob).transferFrom(alice.address, bob.address, 1),
+      ).to.be.revertedWithCustomError(claimToken, "TransfersDisabled");
+    });
+
+    it("burns while claims are paused", async () => {
+      await claimToken.connect(guardian).pause();
+      await claimToken.connect(alice).approve(bob.address, burnAmount);
+      await claimToken.connect(bob).burnFrom(alice.address, burnAmount);
+      await claimToken.connect(alice).burn(burnAmount);
+      expect(await claimToken.balanceOf(alice.address)).to.equal(claims[0].amount - burnAmount * 2n);
+    });
+
+    it("gives GOV and GUARDIAN no burn power over a holder", async () => {
+      await expect(claimToken.connect(gov).burnFrom(alice.address, burnAmount)).to.be.revertedWith(
+        "ERC20: insufficient allowance",
+      );
+      await expect(claimToken.connect(guardian).burnFrom(alice.address, burnAmount)).to.be.revertedWith(
+        "ERC20: insufficient allowance",
+      );
+      expect(await claimToken.balanceOf(alice.address)).to.equal(claims[0].amount);
+    });
+  });
+
   it("rejects invalid constructor inputs", async () => {
     const SgEthV1Claim = await ethers.getContractFactory("SgEthV1Claim");
 

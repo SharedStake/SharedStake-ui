@@ -2,6 +2,7 @@
 pragma solidity 0.8.20;
 
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {ERC20Burnable} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Burnable.sol";
 import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
 import {Pausable} from "@openzeppelin/contracts/security/Pausable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/security/ReentrancyGuard.sol";
@@ -9,9 +10,14 @@ import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProo
 
 /// @title SgEthV1Claim
 /// @notice Non-transferable-by-default receipt token for selected sgETH V1 loss recipients.
-/// @dev Claims use OpenZeppelin StandardMerkleTree-compatible double-hash leaves:
+/// @dev This is a receipt for loss recipients of the SharedDeposit sgETH token on mainnet,
+///      0x9e52dB44d62A8c9762FA847Bd2eBa9d0585782d1 (deploy_log 2023-07-19). This contract never reads that token.
+///      While transfers are disabled, holders may burn their own balance, or approve a redemption contract
+///      to call `burnFrom`. There is no privileged burn: burning another account's balance needs its allowance.
+///      Pause affects claims only; burning works while paused.
+///      Claims use OpenZeppelin StandardMerkleTree-compatible double-hash leaves:
 ///      keccak256(bytes.concat(keccak256(abi.encode(index, account, amount)))).
-contract SgEthV1Claim is ERC20, AccessControl, Pausable, ReentrancyGuard {
+contract SgEthV1Claim is ERC20, ERC20Burnable, AccessControl, Pausable, ReentrancyGuard {
     bytes32 public constant GOV = keccak256("GOV");
     bytes32 public constant GUARDIAN = keccak256("GUARDIAN");
 
