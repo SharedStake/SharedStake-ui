@@ -1151,8 +1151,9 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
 
     /// @notice Update the per-report sanity bound on beacon-balance gains.
     /// @param bps New maximum gain in basis points (10000 = 100%).
-    ///         Hard ceiling at 1000 (10%) to prevent runaway inflation.
-    ///         Values above 1000 revert regardless of GOV.
+    ///         Hard ceiling at 1000 (10%) on this setting; values above 1000 revert regardless of GOV.
+    ///         A live GUARDIAN `lossOverride` lets one CL-only gain above this cap through, bounded
+    ///         only by that override's `maxLoss` (see `setLossOverride`).
     function setMaxDeltaBps(uint256 bps) external onlyRole(GOV) {
         if (bps > 1000) revert Errors.InvalidAmount();
         maxDeltaBps = bps;

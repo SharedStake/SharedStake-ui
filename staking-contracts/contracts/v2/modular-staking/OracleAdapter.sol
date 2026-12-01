@@ -12,7 +12,8 @@ import {OracleValidation} from "./lib/OracleValidation.sol";
 ///
 /// Safety rules enforced before forwarding:
 ///   1. Staleness   — report must arrive within `maxStalenessSeconds` of now.
-///   2. Drift       — per-validator balance gain must not exceed `maxDriftBps` bps.
+///   2. Drift       — REMOVED (R-02): `maxDriftBps` is stored but not enforced; gains are
+///                    capped by StakingRouter `maxDeltaBps` (router mode). Standalone StakingCore has no gain cap.
 ///   Net-loss capping lives in StakingRouter (`maxLossBps` + GUARDIAN override), not here.
 ///
 /// @dev Multiple submitters are supported so oracle infra can be redundant.
@@ -32,7 +33,7 @@ contract OracleAdapter is AccessControl {
     uint256 public constant MIN_REPORT_TIMESTAMP_AGE = 12; // 1 Ethereum beacon slot = 12 s
 
     uint256 public maxStalenessSeconds = 6 hours;
-    uint256 public maxDriftBps = 1000; // 10% per-validator balance change cap
+    uint256 public maxDriftBps = 1000; // DEPRECATED: not enforced since R-02 (see setMaxDriftBps)
     uint256 public maxSlashBps = 500; // 5% total-balance slash cap per report
     uint256 public minReportIntervalSeconds = 1 hours;
 
@@ -128,6 +129,8 @@ contract OracleAdapter is AccessControl {
         emit MaxStalenessSet(seconds_);
     }
 
+    /// @notice DEPRECATED: no longer enforced. `OracleValidation.validateDrift` is a no-op since R-02;
+    ///         per-report gains are bounded by StakingRouter `maxDeltaBps`. Kept for ABI compatibility.
     function setMaxDriftBps(uint256 bps) external onlyRole(GOV) {
         if (bps < MIN_DRIFT_BPS) revert BelowMinimum(bps, MIN_DRIFT_BPS);
         maxDriftBps = bps;
