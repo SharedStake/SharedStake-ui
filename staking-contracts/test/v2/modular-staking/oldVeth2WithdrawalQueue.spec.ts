@@ -191,14 +191,14 @@ describe("OldVeth2WithdrawalQueue", () => {
     it("Q6 permits only the owner to claim to a nonzero recipient and preserves single claims", async () => {
       await queue.connect(alice).requestWithdrawal(parseEther("1"));
       await queue.connect(guardian).finalize(1, {value: parseEther("1.1")});
-      await expect(queue.connect(bob)["claimWithdrawal(uint256,address)"](1, bob.address))
+      await expect(queue.connect(bob).claimWithdrawalTo(1, bob.address))
         .to.be.revertedWithCustomError(queue, "NotRequestOwner");
-      await expect(queue.connect(alice)["claimWithdrawal(uint256,address)"](1, ethers.ZeroAddress))
+      await expect(queue.connect(alice).claimWithdrawalTo(1, ethers.ZeroAddress))
         .to.be.revertedWithCustomError(queue, "ZeroAddress");
-      await expect(queue.connect(alice)["claimWithdrawal(uint256,address)"](1, vEth2.target)).to.be.reverted;
+      await expect(queue.connect(alice).claimWithdrawalTo(1, vEth2.target)).to.be.reverted;
       expect((await queue.getRequest(1)).claimed).to.equal(false);
       expect(await queue.lockedEther()).to.equal(parseEther("1.1"));
-      const tx = queue.connect(alice)["claimWithdrawal(uint256,address)"](1, bob.address);
+      const tx = queue.connect(alice).claimWithdrawalTo(1, bob.address);
       await expect(tx).to.changeEtherBalance(bob, parseEther("1.1"));
       await expect(tx).to.emit(queue, "WithdrawalClaimed").withArgs(alice.address, bob.address, 1, parseEther("1.1"));
       expect(await queue.lockedEther()).to.equal(0n);
@@ -357,6 +357,15 @@ describe("OldVeth2WithdrawalQueue", () => {
     beforeEach(async () => {
       await queue.connect(alice).requestWithdrawal(parseEther("1"));
       await queue.connect(guardian).finalize(1, {value: parseEther("1.1")});
+    });
+
+    it("the frontend ABI accepts claimWithdrawal(id, overrides), as WithdrawFromDeprecated.vue calls it", async () => {
+      // An overload claimWithdrawal(uint256,address) made this call ambiguous in ethers v6 and broke the UI claim button.
+      const abi = JSON.parse(
+        readFileSync(join(__dirname, "../../../../src/contracts/abis/oldVeth2WithdrawalQueue.json"), "utf8"),
+      );
+      const uiQueue = new ethers.Contract(await queue.getAddress(), abi, alice);
+      await expect(uiQueue.claimWithdrawal(1, {gasLimit: 500_000})).to.changeEtherBalance(alice, parseEther("1.1"));
     });
 
     it("claims finalized ETH only to the request owner and prevents double-claims", async () => {

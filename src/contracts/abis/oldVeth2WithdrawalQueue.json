@@ -700,11 +700,6 @@
         "internalType": "uint256",
         "name": "requestId",
         "type": "uint256"
-      },
-      {
-        "internalType": "address",
-        "name": "recipient",
-        "type": "address"
       }
     ],
     "name": "claimWithdrawal",
@@ -718,9 +713,14 @@
         "internalType": "uint256",
         "name": "requestId",
         "type": "uint256"
+      },
+      {
+        "internalType": "address",
+        "name": "recipient",
+        "type": "address"
       }
     ],
-    "name": "claimWithdrawal",
+    "name": "claimWithdrawalTo",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"

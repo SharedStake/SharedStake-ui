@@ -123,7 +123,7 @@ Requests start **paused**. Confirm the token, liability calculation, rate and fu
 
 For queue handover, configure the keeper through `V2_KEEPER_ADDRESS`, falling back to `KEEPER_ADDRESS` or a named `keeper` account (local-only default: deployer). Handover grants the keeper `FINALIZER` before governance roles are revoked. Timelock GUARDIAN is granted before removing the old guardian, preserving last-guardian protection. Finalization can then run directly from the keeper without a timelock proposal.
 
-Only a request owner may cancel or claim. Cancellation returns escrow to the owner. `claimWithdrawal(requestId)` claims to self; `claimWithdrawal(requestId, recipient)` lets the owner select a nonzero recipient. Both claim paths are non-reentrant. `recoverRedeemedVeth2(amount)` sends only unlocked vEth2 to `0x000000000000000000000000000000000000dEaD`; it cannot redirect tokens or consume pending escrow. ETH recovery also excludes locked claims and pending finalize refunds.
+Only a request owner may cancel or claim. Cancellation returns escrow to the owner. `claimWithdrawal(requestId)` claims to self; `claimWithdrawalTo(requestId, recipient)` lets the owner select a nonzero recipient. Both claim paths are non-reentrant. `recoverRedeemedVeth2(amount)` sends only unlocked vEth2 to `0x000000000000000000000000000000000000dEaD`; it cannot redirect tokens or consume pending escrow. ETH recovery also excludes locked claims and pending finalize refunds.
 
 ### Withdrawal Queue Ownership Invariant
 

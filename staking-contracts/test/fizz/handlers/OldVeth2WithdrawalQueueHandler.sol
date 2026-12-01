@@ -5,11 +5,6 @@ import {Properties} from "../Properties.sol";
 import {vm} from "../utils/Hevm.sol";
 
 abstract contract OldVeth2WithdrawalQueueHandler is Properties {
-    constructor() {
-        vm.prank(gov);
-        oldVeth2WithdrawalQueue.togglePause(oldVeth2WithdrawalQueue.PAUSE_REQUESTS());
-    }
-
     function oldVeth2WithdrawalQueue_setRedemptionRate_clamped(uint256 rateSeed) public {
         uint256 rate = clampBetween(rateSeed, 1, 1.5e18);
         vm.prank(gov);
@@ -89,7 +84,7 @@ abstract contract OldVeth2WithdrawalQueueHandler is Properties {
         if (recipient == address(0)) {
             oldVeth2WithdrawalQueue.claimWithdrawal(requestId);
         } else {
-            oldVeth2WithdrawalQueue.claimWithdrawal(requestId, recipient);
+            oldVeth2WithdrawalQueue.claimWithdrawalTo(requestId, recipient);
         }
         ghosts.oldVeth2ClaimedRequests += 1;
     }

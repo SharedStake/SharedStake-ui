@@ -149,6 +149,8 @@ abstract contract Base is StringUtils, Clamp, Deployer, Math {
         validatorModule.grantRole(ORACLE_ROLE, oracle);
         validatorModule.grantRole(NODE_OPERATOR_ROLE, nodeOperator);
         validatorModule.setExpectedWithdrawalCredentials(expectedWithdrawalCredentials);
+        // The queue starts with requests paused; open them for the fuzzers (after the queue exists).
+        oldVeth2WithdrawalQueue.togglePause(oldVeth2WithdrawalQueue.PAUSE_REQUESTS());
         vm.stopPrank();
 
         setupActors();

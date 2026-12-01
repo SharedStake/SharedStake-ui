@@ -288,7 +288,8 @@ contract OldVeth2WithdrawalQueue is AccessControl, ReentrancyGuard, GranularPaus
     }
 
     /// @notice Claim finalized ETH to a nonzero recipient chosen by the request owner.
-    function claimWithdrawal(uint256 requestId, address recipient) external nonReentrant {
+    /// @dev Named apart from claimWithdrawal(uint256): an overload makes `claimWithdrawal(id, overrides)` ambiguous in ethers.
+    function claimWithdrawalTo(uint256 requestId, address recipient) external nonReentrant {
         if (recipient == address(0)) revert Errors.ZeroAddress();
         uint256 ethAmount = _markClaimed(requestId, recipient);
         payable(recipient).sendValue(ethAmount);
