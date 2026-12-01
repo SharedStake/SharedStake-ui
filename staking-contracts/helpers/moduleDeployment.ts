@@ -275,6 +275,17 @@ export async function seedRouter(
 ): Promise<void> {
   const {signer, amountWei, stToken} = seed;
   if ((await stToken.getTotalShares()) === 0n) {
+    const info = await router.modules(moduleId);
+    if (info.paused ?? info[4]) {
+      // A previous run failed after registration and the dark-launch pause fired. Unpausing here would open
+      // an unseeded module (first mint exposed), so stop and name the manual recovery instead.
+      throw new Error(
+        `[${name}] Module is paused and the router has no shares (an earlier run failed after registration). ` +
+          `The script will not unpause an unseeded module. Recover by hand: GOV unpauseModule(${moduleId}) and ` +
+          `submitToModule(${moduleId}, 0x0) with the seed in the same block, then GUARDIAN pauseModule if dark launch ` +
+          `is wanted; then rerun. See DEPLOYMENT_GUIDE "Module Paused Before Seed".`,
+      );
+    }
     console.log(`  [${name}] Seeding router with ${amountWei} wei...`);
     await waitForMined(router.connect(signer).submitToModule(moduleId, "0x0000000000000000000000000000000000000000", {value: amountWei}));
   }

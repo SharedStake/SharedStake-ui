@@ -170,6 +170,10 @@ If you see the "No oracle submitter addresses configured" error, set the `V2_ORA
 
 If role granting fails, ensure the deployer account has sufficient permissions or use the multi-sig signer for governance operations.
 
+### Module Paused Before Seed
+
+If a module deploy (008/010) fails after the router registered the module and a dark-launch pause was requested, the module is left paused with no router shares, and a rerun stops with "Module is paused and the router has no shares". The script does not unpause an unseeded module, because the first mint would be exposed. Recover by hand: GOV `unpauseModule(moduleId)` and a seed `submitToModule(moduleId, address(0))` in the same block (one bundle), then GUARDIAN `pauseModule(moduleId)` if the dark launch should continue. Then rerun the deploy.
+
 ### Wrapper Seed Funding Missing
 
 If `011_stTokenERC4626Wrapper.ts` fails with an insufficient stToken seed balance, fund the deployer with at least `V2_WRAPPER_SEED_AMOUNT` stToken and rerun the deploy. OpenZeppelin ERC-4626 virtual shares make donation attacks non-profitable; the deploy seed is defense-in-depth against griefing small deposits into zero-share reverts. Set `V2_WRAPPER_SEED_AMOUNT=0` only when governance intentionally accepts an unseeded wrapper.
