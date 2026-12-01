@@ -122,7 +122,7 @@ npx hardhat deploy --network mainnet --tags modular-staking
 
 ## Post-Deployment Verification
 
-After deployment, verify the following:
+After deployment, run `npx hardhat run scripts/verify-deployment.ts --network <network>`. Off local networks it needs the same handover env as 015 (`GUARDIAN_MULTISIG` or `V2_GUARDIAN_ADDRESS`, and `V2_NODE_OPERATOR_ADDRESS` or `NODE_OPERATOR_ADDRESS`); it then checks that the timelock and guardian hold what 015 grants on every governed contract, and that no named deploy account holds an admin-class role. Also verify the following:
 
 1. All contracts have correct governance addresses
 2. Role assignments match the wiring summary above

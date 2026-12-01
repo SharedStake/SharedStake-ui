@@ -2,7 +2,12 @@ import hre, {deployments, ethers} from "hardhat";
 import {expect} from "chai";
 import {parseEther} from "ethers";
 import Ship from "../../../utils/ship";
-import {MockBeaconDeposit__factory, StakingRouter__factory, StToken__factory, ValidatorModule__factory} from "../../../types";
+import {
+  MockBeaconDeposit__factory,
+  StakingRouter__factory,
+  StToken__factory,
+  ValidatorModule__factory,
+} from "../../../types";
 import {registerOrUpdateModule} from "../../../helpers/moduleDeployment";
 
 // Fable review A-3: after a failed post-registration step, the dark-launch pause leaves the module paused with
@@ -17,17 +22,26 @@ describe("module deploy rerun after a failed seed (paused, unseeded)", () => {
     const router = await ship.connect(StakingRouter__factory);
     const stToken = await ship.connect(StToken__factory);
     const govSigner = ship.accounts.multiSig ?? ship.accounts.deployer;
-    const {contract: beaconDeposit} = await ship.deploy(MockBeaconDeposit__factory, {from: ship.accounts.deployer, log: false});
+    const {contract: beaconDeposit} = await ship.deploy(MockBeaconDeposit__factory, {
+      from: ship.accounts.deployer,
+      log: false,
+    });
     const moduleId = ethers.keccak256(ethers.toUtf8Bytes("TEST_SEED_RERUN_MODULE"));
     const Factory = await ethers.getContractFactory("ValidatorModule", ship.accounts.deployer);
-    const proxy = await hre.upgrades.deployProxy(Factory, [router.target, moduleId, govSigner.address, beaconDeposit.target], {
-      kind: "uups",
-      initializer: "initialize",
-    });
+    const proxy = await hre.upgrades.deployProxy(
+      Factory,
+      [router.target, moduleId, govSigner.address, beaconDeposit.target],
+      {
+        kind: "uups",
+        initializer: "initialize",
+      },
+    );
     await proxy.waitForDeployment();
     const moduleAddr = await proxy.getAddress();
     const vm = ValidatorModule__factory.connect(moduleAddr, ship.accounts.deployer);
-    await router.connect(govSigner).setModuleCodeHashAllowed(await vm.moduleType(), await vm.implementationCodeHash(), true);
+    await router
+      .connect(govSigner)
+      .setModuleCodeHashAllowed(await vm.moduleType(), await vm.implementationCodeHash(), true);
 
     // State a failed first run leaves behind: registered, paused, no shares.
     await registerOrUpdateModule(router, govSigner, moduleId, moduleAddr, 0n, "ValidatorModule", {

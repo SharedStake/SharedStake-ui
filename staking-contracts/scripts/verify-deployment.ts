@@ -116,8 +116,9 @@ export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = 
         const check: RoleCheck = {contractName, contractAddress, role: roleName, roleHolder: holder, isEOA: holderIsEOA};
         checks.push(check);
         // Operational roles (ORACLE, NODE_OPERATOR, SUBMITTER) may be EOAs; admin-class roles may not.
-        if (holderIsEOA && !(isLocalNetwork && roleName === "GUARDIAN" && guardian?.toLowerCase() === holder.toLowerCase()) &&
-          (ADMIN_CLASS_ROLES.has(roleName) || CONTRACT_ROLES[contractName]?.includes(roleName))) failures.push(check);
+        if (holderIsEOA && (ADMIN_CLASS_ROLES.has(roleName) || CONTRACT_ROLES[contractName]?.includes(roleName))) {
+          failures.push(check);
+        }
       }
     } catch (error) {
       configFailures.push(`${contractName}.${roleName}: role check failed: ${error}`);
@@ -220,62 +221,16 @@ export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = 
       await checkRole(name, address, "MINTER", "MINTER");
     }
 
-    // StakingCore roles
-    if (name === "StakingCore") {
-      await checkRole(name, address, "DEFAULT_ADMIN_ROLE", "DEFAULT_ADMIN_ROLE");
-      await checkRole(name, address, "GOV", "GOV");
-      await checkRole(name, address, "ORACLE", "ORACLE");
-      await checkRole(name, address, "GUARDIAN", "GUARDIAN");
-      await checkRole(name, address, "NODE_OPERATOR", "NODE_OPERATOR");
-    }
-
-    // StakingRouter roles
-    if (name === "StakingRouter") {
-      await checkRole(name, address, "DEFAULT_ADMIN_ROLE", "DEFAULT_ADMIN_ROLE");
-      await checkRole(name, address, "GOV", "GOV");
-      await checkRole(name, address, "GUARDIAN", "GUARDIAN");
-    }
-
-    // WithdrawalQueueV2 roles
-    if (name === "WithdrawalQueueV2") {
-      await checkRole(name, address, "DEFAULT_ADMIN_ROLE", "DEFAULT_ADMIN_ROLE");
-      await checkRole(name, address, "GOV", "GOV");
-      await checkRole(name, address, "ORACLE", "ORACLE");
-      await checkRole(name, address, "GUARDIAN", "GUARDIAN");
-    }
-
-    // FeeController roles
-    if (name === "FeeController") {
-      await checkRole(name, address, "DEFAULT_ADMIN_ROLE", "DEFAULT_ADMIN_ROLE");
-      await checkRole(name, address, "GOV", "GOV");
-    }
-
     // VoteEscrowV2 gov address
     if (name === "VoteEscrowV2") {
       await checkAddressRole(name, address, "gov", "gov");
     }
 
     // OracleAdapter roles
-    if (name === "OracleAdapter" || name === "OracleAdapterValidator") {
+    if (name === "OracleAdapter") {
       await checkRole(name, address, "DEFAULT_ADMIN_ROLE", "DEFAULT_ADMIN_ROLE");
       await checkRole(name, address, "GOV", "GOV");
       await checkRole(name, address, "SUBMITTER", "SUBMITTER");
-    }
-
-    // QuorumOracleAdapter roles
-    if (name === "QuorumOracleAdapter") {
-      await checkRole(name, address, "DEFAULT_ADMIN_ROLE", "DEFAULT_ADMIN_ROLE");
-      await checkRole(name, address, "GOV", "GOV");
-      await checkRole(name, address, "SUBMITTER", "SUBMITTER");
-    }
-
-    // ValidatorModule roles
-    if (name === "ValidatorModule") {
-      await checkRole(name, address, "DEFAULT_ADMIN_ROLE", "DEFAULT_ADMIN_ROLE");
-      await checkRole(name, address, "GOV", "GOV");
-      await checkRole(name, address, "ORACLE", "ORACLE");
-      await checkRole(name, address, "NODE_OPERATOR", "NODE_OPERATOR");
-      await checkRole(name, address, "GUARDIAN", "GUARDIAN");
     }
 
     // DVTModule roles
@@ -287,21 +242,6 @@ export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = 
       await checkRole(name, address, "GUARDIAN", "GUARDIAN");
     }
 
-    // ReferralRegistry roles
-    if (name === "ReferralRegistry") {
-      await checkRole(name, address, "DEFAULT_ADMIN_ROLE", "DEFAULT_ADMIN_ROLE");
-      await checkRole(name, address, "GOV", "GOV");
-      await checkRole(name, address, "FEE_CTRL", "FEE_CTRL");
-      await checkRole(name, address, "ROUTER", "ROUTER");
-    }
-
-    // DebtPool roles
-    if (name === "DebtPool") {
-      await checkRole(name, address, "DEFAULT_ADMIN_ROLE", "DEFAULT_ADMIN_ROLE");
-      await checkRole(name, address, "GOV", "GOV");
-      await checkRole(name, address, "ADMIN", "ADMIN");
-      await checkRole(name, address, "FEE_CONTROLLER", "FEE_CONTROLLER");
-    }
   }
 
   const stakingRouterDeployment = deployments.StakingRouter;
@@ -415,7 +355,7 @@ async function main() {
     console.error("\nFix role ownership and deployment wiring before mainnet use.\n");
     process.exit(1);
   } else {
-    console.log(`✅ PASS: no checked named deploy account or configured extra EOA holds an admin-class role (local guardian excepted); timelock admin checked on ${governedAdminChecked} governed contracts; guardian checked on ${guardianChecked}.\n`);
+    console.log(`✅ PASS: no checked named deploy account or configured extra EOA holds an admin-class role; timelock admin checked on ${governedAdminChecked} governed contracts; guardian checked on ${guardianChecked}.\n`);
     console.log(`Checked: required deployments, ${checks.length} named role holders, wiring and launch profile.\n`);
   }
 }

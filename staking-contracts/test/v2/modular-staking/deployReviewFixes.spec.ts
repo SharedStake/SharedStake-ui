@@ -591,8 +591,8 @@ describe("deploy review fixes (D-01 .. D-04)", function () {
       const r = await mod.verifyDeployment(hre);
       expect(r.configFailures.filter((f: string) => /role check failed/.test(f))).to.deep.eq([]);
       expect(r.checks.length).to.be.greaterThan(0);
-      // Local fixtures may use a named EOA as guardian.
-      expect(r.failures.some((f: any) => f.role === "GUARDIAN" && f.isEOA)).to.eq(false);
+      // Locally the guardian is an EOA named account, so admin-class EOA holders are reported.
+      expect(r.failures.some((f: any) => f.role === "GUARDIAN" && f.isEOA)).to.eq(true);
       expect(r.failures.every((f: any) => ["DEFAULT_ADMIN_ROLE", "GOV", "GUARDIAN", "MINTER", "ADMIN", "FEE_CONTROLLER", "FEE_CTRL", "ROUTER", "POLICY_ADMIN", "CODE_ADMIN", "CALLER"].includes(f.role))).to.eq(true);
     });
   });
