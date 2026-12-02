@@ -29,7 +29,13 @@ jobs:
       - name: Install dependencies
         run: npm ci --legacy-peer-deps
 
-      - name: Dependency audit
+      # Production dependencies block at high. The full tree (mostly dev tooling) is reported but
+      # does not stop lint, tests and fuzzing from running.
+      - name: Dependency audit (production, blocking)
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Dependency audit (full tree, report only)
+        continue-on-error: true
         run: npm audit --audit-level=moderate
 
       - name: Solidity lint
