@@ -1,9 +1,9 @@
 /** Protocol fees after a booked loss: a later gain first makes the loss good with no fee; only the part
  *  above the previous high is charged (per-module `moduleUnrecoveredLoss`). Default fee 10%. */
-import {ethers} from "hardhat";
+import {deployments, ethers, upgrades} from "hardhat";
 import {expect} from "chai";
 import {parseEther as E} from "ethers";
-import {Ctx, setupAccounting} from "./helpers/accountingV3";
+import {Ctx, h, setupAccounting} from "./helpers/accountingV3";
 
 const FEE_BPS = 1000n;
 const WEI_TOL = 10n;
@@ -107,5 +107,57 @@ describe("fees after a loss", function () {
     expect(await c.pooled()).to.eq(before);
     expect(await unrecovered(c.moduleId)).to.eq(0n);
     await c.assertI1();
+  });
+
+  it("charges module B's whole gain while module A recovers its own loss fee-free", async () => {
+    const moduleBId = h("SOLO_VALIDATOR_2");
+    const beacon = await deployments.get("MockBeaconDeposit");
+    const moduleB: any = await upgrades.deployProxy(
+      await ethers.getContractFactory("ValidatorModule"),
+      [c.routerAddr, moduleBId, c.tl, beacon.address],
+      {kind: "uups", initializer: "initialize"},
+    );
+    await moduleB.waitForDeployment();
+    const router = await ethers.getContractAt("StakingRouter", c.routerAddr, c.gov);
+    await router.registerModule(moduleBId, moduleB.target, 0n);
+    await moduleB.connect(c.gov).grantRole(h("ORACLE"), c.oracle.address);
+
+    await c.submit(c.a, E("32"));
+    await c.deposit32(1);
+    await c.report(1, E("32"), 0n);
+    await c.report(1, E("30"), 0n);
+    expect(await unrecovered(c.moduleId)).to.eq(E("2"));
+
+    const gain = E("1");
+    await c.donor.sendTransaction({to: moduleB.target, value: gain});
+    const ts = await later(0);
+    expectFee(await feeOf(() => moduleB.connect(c.oracle).reportBeacon(0, 0n, gain, ts)), (gain * FEE_BPS) / 10000n);
+    expect(await unrecovered(moduleBId)).to.eq(0n);
+    expect(await unrecovered(c.moduleId)).to.eq(E("2"));
+
+    expect(await feeOf(() => c.report(1, E("32"), 0n))).to.eq(0n);
+    expect(await unrecovered(c.moduleId)).to.eq(0n);
+  });
+
+  it("adds the full reported loss to prior losses when the pool has less ETH than the loss", async () => {
+    await c.submit(c.a, E("32"));
+    await c.deposit32(1);
+    await c.report(1, E("32"), 0n);
+    await c.report(1, E("31"), 0n); // a 1 ETH loss
+    expect(await unrecovered(c.moduleId)).to.eq(E("1"));
+    const loss = E("31"); // the next report drops the remaining 31 ETH to 0
+
+    // Set the pool below the module's remaining beacon balance for this report.
+    const pool = E("8");
+    const st = await ethers.getContractAt("StToken", await c.st.getAddress(), c.gov);
+    await st.addMinter(c.tl);
+    await st.setTotalPooledEther(pool);
+    await c.router.connect(c.gov).setLossOverride(c.moduleId, loss, await later(86400));
+    const router = await ethers.getContractAt("StakingRouter", c.routerAddr);
+    await expect(c.vm.connect(c.oracle).reportBeacon(1, 0n, 0n, await later(0)))
+      .to.emit(router, "PoolInsolvent")
+      .withArgs(c.moduleId, loss, pool);
+    expect(await c.pooled()).to.eq(0n);
+    expect(await unrecovered(c.moduleId)).to.eq(E("1") + loss);
   });
 });
