@@ -3,7 +3,7 @@ import {keccak256, toUtf8Bytes} from "ethers";
 import Ship from "../utils/ship";
 import {StToken__factory} from "../types";
 import {waitForMined} from "../helpers/moduleDeployment";
-import {envValue, leftoverRoles, preflightEnv, resolveHandoverParties} from "../helpers/roleHandover";
+import {GOVERNED_DEPLOYMENTS, envValue, leftoverRoles, preflightEnv, resolveHandoverParties} from "../helpers/roleHandover";
 
 const ACCESS_CONTROL_ABI = [
   "function DEFAULT_ADMIN_ROLE() view returns (bytes32)",
@@ -12,23 +12,6 @@ const ACCESS_CONTROL_ABI = [
   "function revokeRole(bytes32 role, address account)",
   "function GOV() view returns (bytes32)",
   "function GUARDIAN() view returns (bytes32)",
-];
-
-const GOVERNED_DEPLOYMENTS = [
-  "FeeController",
-  "StakingCore",
-  "WithdrawalQueueV2",
-  "OracleAdapterValidator",
-  "StakingRouter",
-  "ValidatorModule",
-  // "DVTModule" — deferred to feat/dvt-module (PR 381)
-  "LSTWrapModule",
-  "QuorumOracleAdapter",
-  "InstitutionalPolicyRegistry",
-  "ReferralRegistry",
-  "ReferralCodeRegistry",
-  "DebtPool",
-  "OperatorRegistry",
 ];
 
 async function grantRoleIfNeeded(contract: any, role: string, holder: string, label: string) {

@@ -122,7 +122,7 @@ npx hardhat deploy --network mainnet --tags modular-staking
 
 ## Post-Deployment Verification
 
-After deployment, verify the following:
+After deployment, run `npx hardhat run scripts/verify-deployment.ts --network <network>`. Off local networks it needs the same handover env as 015 (`GUARDIAN_MULTISIG` or `V2_GUARDIAN_ADDRESS`, and `V2_NODE_OPERATOR_ADDRESS` or `NODE_OPERATOR_ADDRESS`); it then checks that the timelock and guardian hold what 015 grants on every governed contract, and that no named deploy account holds an admin-class role. Also verify the following:
 
 1. All contracts have correct governance addresses
 2. Role assignments match the wiring summary above
@@ -169,6 +169,10 @@ If you see the "No oracle submitter addresses configured" error, set the `V2_ORA
 ### Role Granting Failures
 
 If role granting fails, ensure the deployer account has sufficient permissions or use the multi-sig signer for governance operations.
+
+### Module Paused Before Seed
+
+If a module deploy (008/010) fails after the router registered the module and a dark-launch pause was requested, the module is left paused with no router shares, and a rerun stops with "Module is paused and the router has no shares". The script does not unpause an unseeded module, because the first mint would be exposed. Recover by hand: GOV `unpauseModule(moduleId)` and a seed `submitToModule(moduleId, address(0))` in the same block (one bundle), then GUARDIAN `pauseModule(moduleId)` if the dark launch should continue. Then rerun the deploy.
 
 ### Wrapper Seed Funding Missing
 

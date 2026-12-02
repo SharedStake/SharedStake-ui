@@ -1,5 +1,22 @@
 import {getAddress, isAddress, ZeroAddress} from "ethers";
 
+export const GOVERNED_DEPLOYMENTS = [
+  "FeeController",
+  "StakingCore",
+  "WithdrawalQueueV2",
+  "OracleAdapterValidator",
+  "StakingRouter",
+  "ValidatorModule",
+  // "DVTModule" — deferred to feat/dvt-module (PR 381)
+  "LSTWrapModule",
+  "QuorumOracleAdapter",
+  "InstitutionalPolicyRegistry",
+  "ReferralRegistry",
+  "ReferralCodeRegistry",
+  "DebtPool",
+  "OperatorRegistry",
+];
+
 type Env = Record<string, string | undefined>;
 
 /** First non-blank (trimmed) value among the env keys, else undefined. */
