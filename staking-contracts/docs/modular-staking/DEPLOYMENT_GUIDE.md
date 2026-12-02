@@ -58,6 +58,9 @@ Role placement after handover (015):
 - Re-runs: `014` is idempotent across interruptions (skips already-granted Timelock roles, already-renounced admin, and already-transferred `VoteEscrowV2.gov`). `015` invoked alone is idempotent (grants skip if held, revokes skip if absent). A tagged re-run (`--tags governance-handover` or `modular-staking`) is not: it re-executes dependency scripts that fail once the deployer/signer has given up admin roles (`004` `addMinter`, or `014` if roles are missing after `015` revoked `EXECUTOR`/`CANCELLER`). Resume a partial handover with `015` alone.
 - Keepers: `withdrawalFinalizer` and `balanceMonitor` sign with `GUARDIAN_PRIVATE_KEY`, but the guardian is now a multisig and cannot sign them. 015 gives the keeper FINALIZER on WithdrawalQueueV2 and, when deployed, OldVeth2WithdrawalQueue; the keeper scripts still need to be pointed at the keeper key.
 - On hardhat, named accounts `alice` (guardian) and `bob` (keeper) are used.
+- `SGETH_V1_CLAIM_ROOT` or `V2_SGETH_V1_CLAIM_ROOT`: required Merkle root for non-local `SgEthV1Claim` deployments
+- `SGETH_V1_CLAIM_GUARDIAN` or `V2_SGETH_V1_CLAIM_GUARDIAN`: optional guardian for pausing claims, defaults to governance
+- `SGETH_V1_CLAIM_TRANSFERS_ENABLED` or `V2_SGETH_V1_CLAIM_TRANSFERS_ENABLED`: optional boolean, defaults to `false`
 
 ## Deployment Commands
 
@@ -112,6 +115,14 @@ npx hardhat deploy --network mainnet --tags modular-staking
 - **FEE_CONTROLLER**: Granted to FeeController
 - **DEFAULT_ADMIN_ROLE**: Transferred to GovernanceTimelock
 
+### SgEthV1Claim Roles
+
+- **GOV**: Enables/disables receipt token transfers and unpauses claims
+- **GUARDIAN**: Pauses new claims during emergencies
+- **DEFAULT_ADMIN_ROLE**: Transferred to GovernanceTimelock by `015_governanceHandover.ts`
+- **Claim restriction**: `claim(index, account, amount, proof)` requires `msg.sender == account`; no one can claim on behalf of another recipient
+- **Frontend data**: replace `src/components/Earn/sgethV1ClaimAirdrop.js` with the audited production recipient tree before mainnet launch; the checked-in single-recipient tree is a local/fork fixture
+
 ### OperatorRegistry Roles
 
 - **GOV**: GovernanceTimelock or configured governance signer
@@ -163,6 +174,7 @@ After deployment, run `npx hardhat run scripts/verify-deployment.ts --network <n
 10. WithdrawalQueueV2 rejects request owner reassignment and allows only request owners to claim finalized ETH
 11. OldVeth2WithdrawalQueue points at the legacy vEth2 token with its minter paused, starts requests paused, uses a rate in `(0, 1.5e18]`, grants FINALIZER to the configured keeper, allows only owners to cancel or choose claim recipients, and protects locked ETH, pending refunds, and unfinalized vEth2 from recovery
 12. StTokenERC4626Wrapper is seeded on non-local deployments unless governance explicitly set `V2_WRAPPER_SEED_AMOUNT=0`; the deployer must hold enough stToken to complete that seed deposit
+13. SgEthV1Claim Merkle root matches the audited recipient set; transfers remain disabled unless governance intentionally enables them
 
 ## UUPS Proxy Upgrade Operational Requirements
 
