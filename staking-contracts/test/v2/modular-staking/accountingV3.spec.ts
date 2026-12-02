@@ -140,8 +140,7 @@ describe("accounting V3 (stages 1-2)", function () {
     await c.queue.connect(c.a).requestWithdrawals([E("50")], c.a.address);
     expect(await c.pooled()).to.eq(E("100"));
     // slash of 10 ETH: 31% of the module baseline, above the 10% cap, so GUARDIAN overrides it
-    const now = (await ethers.provider.getBlock("latest"))!.timestamp;
-    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("10"), now + 86400);
+    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("10"), 86400);
     await c.report(1, E("22"), 0n);
     near(await c.pooled(), E("90"));
     await c.assertI1();
@@ -164,18 +163,17 @@ describe("accounting V3 (stages 1-2)", function () {
     // 10 ETH off 64 = 15.6% > 10%
     await expect(c.report(2, E("54"), 0n), "over the cap without override").to.be.reverted;
     expect(await c.pooled()).to.eq(P);
-    const now = (await ethers.provider.getBlock("latest"))!.timestamp;
-    await expect(c.router.connect(c.gov).setLossOverride(c.moduleId, E("10"), now + 4 * 86400), "expiry beyond 3 days").to.be.reverted;
-    await expect(c.router.connect(c.stranger).setLossOverride(c.moduleId, E("10"), now + 86400), "guardian only").to.be.reverted;
-    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("5"), now + 86400);
+    await expect(c.router.connect(c.gov).setLossOverride(c.moduleId, E("10"), 4 * 86400), "duration beyond 3 days").to.be.reverted;
+    await expect(c.router.connect(c.stranger).setLossOverride(c.moduleId, E("10"), 86400), "guardian only").to.be.reverted;
+    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("5"), 86400);
     await expect(c.report(2, E("54"), 0n), "override smaller than the loss").to.be.reverted;
-    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("10"), now + 86400);
+    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("10"), 86400);
     await c.report(2, E("54"), 0n);
     expect(await c.pooled()).to.eq(P - E("10"));
     // consumed: another loss above the cap (10% of 54 = 5.4) reverts again
     await expect(c.report(2, E("47"), 0n), "override is single use").to.be.reverted;
     // an expired override does not apply
-    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("10"), (await ethers.provider.getBlock("latest"))!.timestamp + 100);
+    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("10"), 100);
     await network.provider.send("evm_increaseTime", [1000]);
     await network.provider.send("evm_mine", []); // report() pins next timestamp to latest + 10, so mine first
     await expect(c.report(2, E("47"), 0n), "expired override").to.be.reverted;
@@ -194,9 +192,8 @@ describe("accounting V3 (stages 1-2)", function () {
     await expect(c.vm.connect(c.gov).writeOffMissingDeposits(2), "more than the missing count").to.be.reverted;
     await c.vm.connect(c.gov).writeOffMissingDeposits(1);
     expect(await c.pooled(), "write-off alone does not move pooled").to.eq(P);
-    const now = (await ethers.provider.getBlock("latest"))!.timestamp;
     await expect(c.report(1, E("32"), 0n), "32 ETH loss over the cap without override").to.be.reverted;
-    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("32"), now + 86400);
+    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("32"), 86400);
     await c.report(1, E("32"), 0n);
     expect(await c.pooled()).to.eq(P - E("32"));
     expect(await c.router.moduleBeaconBalance(c.moduleId)).to.eq(E("32")); // no transient left

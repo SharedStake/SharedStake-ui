@@ -288,7 +288,7 @@ contract AccountingHandler is Test {
       if (total - prior > (prior * router.maxDeltaBps()) / 10000) { nReportSkipped++; return; }
     } else if (prior - total > (prior * 1000) / 10000) {
       vm.prank(gov); // GOV holds GUARDIAN in the harness
-      router.setLossOverride(SOLO, prior - total, block.timestamp + 1 days);
+      router.setLossOverride(SOLO, prior - total, 1 days);
     }
     vm.prank(oracle);
     try mod.reportBeacon(ghostAppeared, cl, ghostReceived, block.timestamp) {

@@ -990,28 +990,33 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         emit MaxLossBpsSet(bps);
     }
 
-    /// @notice Allow one net loss above `maxLossBps` of at most `maxLoss` on `moduleId` until `expiry`.
-    /// @dev GUARDIAN (fast path, not the timelock). Expiry is at most 3 days ahead.
+    /// @notice Allow one net loss above `maxLossBps` of at most `maxLoss` on `moduleId` for `duration` seconds.
+    /// @dev GUARDIAN (fast path, not the timelock).
     ///      Loss-only: does not authorise over-cap gains. Single-use and cleared on any accepted loss report.
-    function setLossOverride(bytes32 moduleId, uint256 maxLoss, uint256 expiry) external onlyRole(GUARDIAN) {
-        _setOverride(moduleId, maxLoss, expiry, false);
+    /// @param duration Seconds from execution until expiry (1 second to 3 days, inclusive). To withdraw an
+    ///        override early, set it again with a zero amount.
+    function setLossOverride(bytes32 moduleId, uint256 maxLoss, uint256 duration) external onlyRole(GUARDIAN) {
+        uint256 expiry = _setOverride(moduleId, maxLoss, duration, false);
         emit LossOverrideSet(moduleId, maxLoss, expiry);
     }
 
     /// @notice Allow one gain above `maxDeltaBps` whose excess is not covered by creditable EL
     ///         receipts (or a zero-baseline recovery), with the full gain at most `maxGain`, on
-    ///         `moduleId` until `expiry`.
-    /// @dev GOV only. Expiry is at most 3 days ahead. Replaces any existing gain override on `moduleId`.
+    ///         `moduleId` for `duration` seconds.
+    /// @dev GOV only. Replaces any existing gain override on `moduleId`.
     ///      Gain-only: does not authorise over-cap losses. Single-use; cleared on consumption only. Stored apart from the
     ///      GUARDIAN loss override, so neither role can overwrite or clear the other's.
-    function setGainOverride(bytes32 moduleId, uint256 maxGain, uint256 expiry) external onlyRole(GOV) {
-        _setOverride(moduleId, maxGain, expiry, true);
+    /// @param duration Seconds from execution until expiry (1 second to 3 days, inclusive). To withdraw an
+    ///        override early, set it again with a zero amount.
+    function setGainOverride(bytes32 moduleId, uint256 maxGain, uint256 duration) external onlyRole(GOV) {
+        uint256 expiry = _setOverride(moduleId, maxGain, duration, true);
         emit GainOverrideSet(moduleId, maxGain, expiry);
     }
 
-    function _setOverride(bytes32 moduleId, uint256 maxDelta, uint256 expiry, bool gain) internal {
+    function _setOverride(bytes32 moduleId, uint256 maxDelta, uint256 duration, bool gain) internal returns (uint256 expiry) {
         _requireModuleRegistered(moduleId);
-        if (expiry > block.timestamp + 3 days) revert Errors.InvalidAmount();
+        if (duration == 0 || duration > 3 days) revert Errors.InvalidAmount();
+        expiry = block.timestamp + duration;
         DeltaOverride memory o = DeltaOverride({maxAmount: maxDelta, expiry: expiry});
         if (gain) gainOverride[moduleId] = o;
         else lossOverride[moduleId] = o;
