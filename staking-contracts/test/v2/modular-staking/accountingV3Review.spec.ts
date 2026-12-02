@@ -53,11 +53,10 @@ describe("accounting V3 review fixes", function () {
     const now = (await ethers.provider.getBlock("latest"))!.timestamp;
     await c.router.connect(c.gov).setLossOverride(c.moduleId, E("20"), now + 86400);
     await c.report(2, E("62"), 0n); // 2 ETH, within the 10% cap
-    const o = await ethers.getContractAt(["function lossOverride(bytes32) view returns (uint256,uint256,bool)"], c.routerAddr);
-    const [maxLoss, expiry, gain] = await o.lossOverride(c.moduleId);
-    expect(maxLoss).to.eq(0n);
+    const o = await ethers.getContractAt(["function lossOverride(bytes32) view returns (uint256,uint256)"], c.routerAddr);
+    const [maxAmount, expiry] = await o.lossOverride(c.moduleId);
+    expect(maxAmount).to.eq(0n);
     expect(expiry).to.eq(0n);
-    expect(gain).to.eq(false);
     await expect(c.report(2, E("50"), 0n), "override is gone").to.be.reverted;
   });
 
@@ -68,8 +67,8 @@ describe("accounting V3 review fixes", function () {
     const now = (await ethers.provider.getBlock("latest"))!.timestamp;
     await c.router.connect(c.gov).setGainOverride(c.moduleId, E("20"), now + 86400);
     await c.report(2, E("62"), 0n); // 2 ETH loss, within the 10% cap
-    const o = await ethers.getContractAt(["function gainOverride(bytes32) view returns (uint256,uint256,bool)"], c.routerAddr);
-    expect(await o.gainOverride(c.moduleId)).to.deep.equal([E("20"), BigInt(now + 86400), true]);
+    const o = await ethers.getContractAt(["function gainOverride(bytes32) view returns (uint256,uint256)"], c.routerAddr);
+    expect(await o.gainOverride(c.moduleId)).to.deep.equal([E("20"), BigInt(now + 86400)]);
   });
 
   it("a written-off deposit that appears later is accepted and the write-off shrinks", async () => {
