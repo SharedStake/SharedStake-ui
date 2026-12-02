@@ -77,6 +77,8 @@
     "prettier": "prettier --config ./.prettierrc.yaml --write \"**/*.{js,json,md,sol,ts}\"",
     "prettier:check": "prettier --check --config ./.prettierrc.yaml \"**/*.{js,json,md,sol,ts}\"",
     "setup:foundry": "bash scripts/setup-foundry.sh",
+    "fuzz:medusa": "FOUNDRY_PROFILE=crytic medusa fuzz --config medusa.json",
+    "fuzz:echidna": "FOUNDRY_PROFILE=crytic echidna test/fizz/FuzzTester.sol --contract FuzzTester --config echidna.yaml",
     "test": "hardhat test",
     "test:invariants": "./scripts/run-forge.sh test --match-path test/foundry/ModularStakingInvariants.t.sol",
     "test:invariants:gas": "./scripts/run-forge.sh test --match-path test/foundry/ModularStakingInvariants.t.sol --gas-report",
