@@ -21,6 +21,7 @@ import {expect} from "chai";
 import {parseEther, ZeroAddress} from "ethers";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
 import {finalizeFunded} from "./helpers/queueFunding";
+import {routerFactory} from "./helpers/routerFactory";
 
 const SOLO = ethers.keccak256(ethers.toUtf8Bytes("FORK_SOLO"));
 const NODE_OPERATOR_ROLE = ethers.keccak256(ethers.toUtf8Bytes("NODE_OPERATOR"));
@@ -57,7 +58,7 @@ describeFork("SharedStake V2 Fork (mainnet beacon deposit)", () => {
     const StToken = await ethers.getContractFactory("StToken");
     stToken = await StToken.deploy();
 
-    const StakingRouter = await ethers.getContractFactory("StakingRouter");
+    const StakingRouter = await routerFactory();
     router = await StakingRouter.deploy(stToken.target, gov.address);
 
     const WithdrawalQueueV2 = await ethers.getContractFactory("WithdrawalQueueV2");

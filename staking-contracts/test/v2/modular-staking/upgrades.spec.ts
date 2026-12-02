@@ -10,6 +10,7 @@ import {ethers, upgrades} from "hardhat";
 import {expect} from "chai";
 import {ZeroAddress, parseEther} from "ethers";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
+import {routerFactory, ROUTER_UNSAFE} from "./helpers/routerFactory";
 
 const MODULE_ID = ethers.keccak256(ethers.toUtf8Bytes("UPGRADE_TEST_MODULE"));
 
@@ -32,8 +33,8 @@ describe("UUPS upgrade safety", () => {
       const StToken = await ethers.getContractFactory("StToken");
       stToken = await StToken.deploy();
 
-      const StakingRouter = await ethers.getContractFactory("StakingRouter");
-      router = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {kind: "uups", initializer: "initialize"});
+      const StakingRouter = await routerFactory();
+      router = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {...ROUTER_UNSAFE, kind: "uups", initializer: "initialize"});
       await router.waitForDeployment();
       await stToken.addMinter(router.target);
     });
@@ -48,7 +49,7 @@ describe("UUPS upgrade safety", () => {
     });
 
     it("outsider cannot upgradeTo", async () => {
-      const StakingRouterV2 = await ethers.getContractFactory("StakingRouter");
+      const StakingRouterV2 = await routerFactory();
       const v2Impl = await StakingRouterV2.deploy();
       await expect(
         router.connect(outsider).upgradeTo(await v2Impl.getAddress()),
@@ -69,8 +70,8 @@ describe("UUPS upgrade safety", () => {
       const pooledBefore = await ethers.getContractAt("StToken", stToken.target).then((t: any) => t.totalPooledEther());
 
       // Upgrade (must be signed by GOV)
-      const StakingRouterV2 = await ethers.getContractFactory("StakingRouter", gov);
-      await upgrades.upgradeProxy(await router.getAddress(), StakingRouterV2, {kind: "uups"});
+      const StakingRouterV2 = await routerFactory(gov);
+      await upgrades.upgradeProxy(await router.getAddress(), StakingRouterV2, {...ROUTER_UNSAFE, kind: "uups"});
 
       // State preserved
       expect(await router.ST_TOKEN()).to.equal(stToken.target);
@@ -92,8 +93,8 @@ describe("UUPS upgrade safety", () => {
       const StToken = await ethers.getContractFactory("StToken");
       stToken = await StToken.deploy();
 
-      const StakingRouter = await ethers.getContractFactory("StakingRouter");
-      router = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {kind: "uups", initializer: "initialize"});
+      const StakingRouter = await routerFactory();
+      router = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {...ROUTER_UNSAFE, kind: "uups", initializer: "initialize"});
       await router.waitForDeployment();
       await stToken.addMinter(router.target);
 
@@ -141,8 +142,8 @@ describe("UUPS upgrade safety", () => {
       const StToken = await ethers.getContractFactory("StToken");
       stToken = await StToken.deploy();
 
-      const StakingRouter = await ethers.getContractFactory("StakingRouter");
-      router = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {kind: "uups", initializer: "initialize"});
+      const StakingRouter = await routerFactory();
+      router = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {...ROUTER_UNSAFE, kind: "uups", initializer: "initialize"});
       await router.waitForDeployment();
       await stToken.addMinter(router.target);
 

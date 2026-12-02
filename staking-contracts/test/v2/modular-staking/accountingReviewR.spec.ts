@@ -5,6 +5,7 @@ import {ethers, network, upgrades} from "hardhat";
 import {expect} from "chai";
 import {parseEther as E, ZeroAddress} from "ethers";
 import {Ctx, setupAccounting, h} from "./helpers/accountingV3";
+import {routerFactory, ROUTER_UNSAFE} from "./helpers/routerFactory";
 
 describe("V3 accounting review findings (R-01..R-04)", function () {
   this.timeout(600_000);
@@ -15,9 +16,9 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
 
     const st = await (await ethers.getContractFactory("StToken")).deploy();
     const router = await upgrades.deployProxy(
-      await ethers.getContractFactory("StakingRouter"),
+      await routerFactory(),
       [await st.getAddress(), gov.address],
-      {kind: "uups"},
+      {...ROUTER_UNSAFE, kind: "uups"},
     );
     await st.addMinter(await router.getAddress());
 
@@ -79,9 +80,9 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
 
       const st = await (await ethers.getContractFactory("StToken")).deploy();
       const router = await upgrades.deployProxy(
-        await ethers.getContractFactory("StakingRouter"),
+        await routerFactory(),
         [await st.getAddress(), gov.address],
-        {kind: "uups"},
+        {...ROUTER_UNSAFE, kind: "uups"},
       );
       await st.addMinter(await router.getAddress());
 

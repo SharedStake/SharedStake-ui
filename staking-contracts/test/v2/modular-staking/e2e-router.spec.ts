@@ -22,6 +22,7 @@ import {expect} from "chai";
 import {parseEther, ZeroAddress} from "ethers";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
 import {finalizeFunded} from "./helpers/queueFunding";
+import {routerFactory, ROUTER_UNSAFE} from "./helpers/routerFactory";
 
 const SOLO = ethers.keccak256(ethers.toUtf8Bytes("E2E_ROUTER_SOLO"));
 
@@ -68,8 +69,8 @@ describe("StakingRouter E2E (SharedStake V2 modular)", () => {
       0, // debt pool split (disabled)
     );
 
-    const StakingRouter = await ethers.getContractFactory("StakingRouter");
-    router = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {kind: "uups", initializer: "initialize"});
+    const StakingRouter = await routerFactory();
+    router = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {...ROUTER_UNSAFE, kind: "uups", initializer: "initialize"});
     await router.waitForDeployment();
 
     const MockBeaconDeposit = await ethers.getContractFactory("MockBeaconDeposit");

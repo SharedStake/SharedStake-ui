@@ -7,6 +7,7 @@ import {deployments, ethers, upgrades} from "hardhat";
 import {expect} from "chai";
 import {parseEther as E, ZeroAddress} from "ethers";
 import {Ctx, DEAD, setupAccounting, h} from "./helpers/accountingV3";
+import {routerFactory, ROUTER_UNSAFE} from "./helpers/routerFactory";
 
 describe("accounting V3 hardening (stage 3)", function () {
   this.timeout(600_000);
@@ -20,7 +21,7 @@ describe("accounting V3 hardening (stage 3)", function () {
       st = await (await ethers.getContractFactory("StToken")).deploy();
       const fc = await (await ethers.getContractFactory("FeeController")).deploy(
         gov.address, treasury.address, operator.address, ZeroAddress, ZeroAddress, 1000, 5000, 5000, 0);
-      const r = await upgrades.deployProxy(await ethers.getContractFactory("StakingRouter"), [await st.getAddress(), gov.address], {kind: "uups"});
+      const r = await upgrades.deployProxy(await routerFactory(), [await st.getAddress(), gov.address], {...ROUTER_UNSAFE, kind: "uups"});
       router = await ethers.getContractAt(
         ["function submit(address) payable returns (uint256)", "function setFeeController(address)",
          "function registerModule(bytes32,address,uint256)", "function setDefaultModule(bytes32)"],

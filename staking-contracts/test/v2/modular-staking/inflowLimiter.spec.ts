@@ -2,6 +2,7 @@ import {ethers, upgrades} from "hardhat";
 import {expect} from "chai";
 import {parseEther, ZeroAddress} from "ethers";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
+import {routerFactory, ROUTER_UNSAFE} from "./helpers/routerFactory";
 
 describe("StakingRouter Inflow Limiter", () => {
   let deployer: SignerWithAddress, gov: SignerWithAddress, alice: SignerWithAddress, bob: SignerWithAddress;
@@ -15,8 +16,8 @@ describe("StakingRouter Inflow Limiter", () => {
     const StToken = await ethers.getContractFactory("StToken");
     stToken = await StToken.deploy();
 
-    const StakingRouter = await ethers.getContractFactory("StakingRouter");
-    router = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {kind: "uups", initializer: "initialize"});
+    const StakingRouter = await routerFactory();
+    router = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {...ROUTER_UNSAFE, kind: "uups", initializer: "initialize"});
     await router.waitForDeployment();
 
     const ValidatorModule = await ethers.getContractFactory("ValidatorModule");
