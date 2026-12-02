@@ -106,6 +106,9 @@ contract ModularStakingInvariants is Test {
     for (uint256 i = 10; i < 20; i++) {
       _addUser(address(uint160(i)));
     }
+    // Fee recipients receive minted fee shares; count them so the sum has no untracked holders.
+    _addUser(treasury);
+    _addUser(operator);
 
     // Set initial min rate to max
     minRateObserved = type(uint256).max;
@@ -124,6 +127,11 @@ contract ModularStakingInvariants is Test {
   }
 
   function _addUser(address addr) internal {
+    // System contracts are counted separately in invariant_userBalancesSumToTotalPooled;
+    // listing one as a user would count its balance twice.
+    if (
+      addr == address(wstToken) || addr == address(queue) || addr == address(router) || addr == address(validatorModule)
+    ) return;
     if (!isUser[addr]) {
       users.push(addr);
       isUser[addr] = true;
