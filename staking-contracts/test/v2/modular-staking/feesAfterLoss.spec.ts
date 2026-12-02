@@ -143,9 +143,9 @@ describe("fees after a loss", function () {
     await c.submit(c.a, E("32"));
     await c.deposit32(1);
     await c.report(1, E("32"), 0n);
-    const loss = E("31");
-    await c.report(1, loss, 0n);
+    await c.report(1, E("31"), 0n); // a 1 ETH loss
     expect(await unrecovered(c.moduleId)).to.eq(E("1"));
+    const loss = E("31"); // the next report drops the remaining 31 ETH to 0
 
     // Set the pool below the module's remaining beacon balance for this report.
     const pool = E("8");
