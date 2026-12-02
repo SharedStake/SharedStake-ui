@@ -181,8 +181,10 @@ contract ModularStakingInvariants is Test {
     vm.prank(gov);
     router.setMaxDeltaBps(1000);
 
+    // refTimestamp must be strictly increasing per module and not in the future.
+    vm.warp(block.timestamp + 12);
     vm.prank(oracle);
-    validatorModule.reportBeacon(currentValidators, newBalance);
+    validatorModule.reportBeacon(currentValidators, newBalance, 0, block.timestamp);
   }
 
   function requestWithdrawal(address user, uint256 amount) public {
@@ -210,12 +212,16 @@ contract ModularStakingInvariants is Test {
     uint256 required = 0;
     for (uint256 i = lastFinalized + 1; i <= lastRequestId; i++) {
       WithdrawalQueueV2.WithdrawalRequest memory req = queue.getRequest(i);
-      required += req.ethAmount;
+      required += req.ethCap;
     }
 
+    // The queue is funded through an allowlisted funder, then finalized without value.
     vm.deal(gov, required + 1 ether);
-    vm.prank(gov);
-    queue.finalize{value: required}(lastRequestId);
+    vm.startPrank(gov);
+    queue.setFunder(gov, true);
+    if (required > 0) queue.receiveFunding{value: required}();
+    queue.finalize(lastRequestId);
+    vm.stopPrank();
   }
 
   function claimWithdrawal(address user, uint256 requestId) public {

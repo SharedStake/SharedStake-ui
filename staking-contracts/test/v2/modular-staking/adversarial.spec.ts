@@ -23,6 +23,7 @@ import {ethers, upgrades} from "hardhat";
 import {expect} from "chai";
 import {parseEther, ZeroAddress} from "ethers";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
+import {finalizeFunded} from "./helpers/queueFunding";
 
 const SOLO = ethers.keccak256(ethers.toUtf8Bytes("ADV_SOLO_1"));
 const LST_MOD = ethers.keccak256(ethers.toUtf8Bytes("ADV_LST_1"));
@@ -117,7 +118,7 @@ describe("SharedStake V2 adversarial", () => {
       await queue.connect(alice).requestWithdrawals([parseEther("1")], attacker.target);
 
       // Guardian (gov) finalizes.
-      await queue.connect(gov).finalize(1, {value: parseEther("1.1")});
+      await finalizeFunded(queue, gov, 1, parseEther("1.1"));
 
       // Attacker calls attack(): triggers claimWithdrawal which sends ETH and re-enters.
       // The re-entry attempt is swallowed by try/catch in the attacker; if guard worked,
@@ -157,7 +158,7 @@ describe("SharedStake V2 adversarial", () => {
     it("second claimWithdrawal on same id reverts RequestAlreadyClaimed", async () => {
       await router.connect(alice).submit(ZeroAddress, {value: parseEther("5")});
       await queue.connect(alice).requestWithdrawals([parseEther("1")], alice.address);
-      await queue.connect(gov).finalize(1, {value: parseEther("1.1")});
+      await finalizeFunded(queue, gov, 1, parseEther("1.1"));
 
       await queue.connect(alice).claimWithdrawal(1, alice.address);
       await expect(queue.connect(alice).claimWithdrawal(1, alice.address)).to.be.revertedWithCustomError(
@@ -172,7 +173,7 @@ describe("SharedStake V2 adversarial", () => {
     it("Bob cannot claim Alice's request", async () => {
       await router.connect(alice).submit(ZeroAddress, {value: parseEther("5")});
       await queue.connect(alice).requestWithdrawals([parseEther("1")], alice.address);
-      await queue.connect(gov).finalize(1, {value: parseEther("1.1")});
+      await finalizeFunded(queue, gov, 1, parseEther("1.1"));
 
       await expect(queue.connect(bob).claimWithdrawal(1, bob.address)).to.be.revertedWithCustomError(
         queue,
@@ -304,7 +305,7 @@ describe("SharedStake V2 adversarial", () => {
       // so a 1 stETH withdrawal request locks 1 stETH worth (rate * shares) of ETH.
       await queue.connect(alice).requestWithdrawals([parseEther("1")], alice.address);
       const req = await queue.getRequest(1);
-      expect(req.ethAmount).to.equal(ethValueAtRequestTime);
+      expect(req.ethCap).to.equal(ethValueAtRequestTime);
 
       // Sanity: Alice's total stETH holdings worth less than 32 ETH (after slash).
       const aliceStETH = await stToken.balanceOf(alice.address);

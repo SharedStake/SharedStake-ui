@@ -182,7 +182,7 @@ describe("ModularStaking Fuzz / Invariants", () => {
     ).to.be.revertedWithCustomError(queue, "AmountOutOfBounds");
   });
 
-  it("WithdrawalQueueV2: request burns shares and reduces pool", async () => {
+  it("WithdrawalQueueV2: request escrows shares and leaves the pool unchanged", async () => {
     await stakingCore.connect(alice).submit(ZeroAddress, {value: parseEther("10")});
     const prePool = await stToken.totalPooledEther();
     const preShares = await stToken.getTotalShares();
@@ -192,8 +192,9 @@ describe("ModularStaking Fuzz / Invariants", () => {
     const postPool = await stToken.totalPooledEther();
     const postShares = await stToken.getTotalShares();
 
-    expect(postPool).to.be.lt(prePool);
-    expect(postShares).to.be.lt(preShares);
+    expect(postPool).to.equal(prePool);
+    expect(postShares).to.equal(preShares);
+    expect(await stToken.sharesOf(queue.target)).to.be.gt(0n);
   });
 
   // ── AccessControl Invariants ────────────────────────────────────────────

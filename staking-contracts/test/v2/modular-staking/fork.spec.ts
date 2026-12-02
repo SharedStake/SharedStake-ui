@@ -20,6 +20,7 @@ import {ethers} from "hardhat";
 import {expect} from "chai";
 import {parseEther, ZeroAddress} from "ethers";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
+import {finalizeFunded} from "./helpers/queueFunding";
 
 const SOLO = ethers.keccak256(ethers.toUtf8Bytes("FORK_SOLO"));
 const NODE_OPERATOR_ROLE = ethers.keccak256(ethers.toUtf8Bytes("NODE_OPERATOR"));
@@ -221,7 +222,7 @@ describeFork("SharedStake V2 Fork (mainnet beacon deposit)", () => {
 
       // Step 3: gov (GUARDIAN role on queue) finalises — sends exact ETH.
       const ethOwed = req.ethAmount;
-      await queue.connect(gov).finalize(requestId, {value: ethOwed});
+      await finalizeFunded(queue, gov, requestId, ethOwed);
 
       const reqAfterFinalize = await queue.getRequest(requestId);
       expect(reqAfterFinalize.finalized).to.be.true;

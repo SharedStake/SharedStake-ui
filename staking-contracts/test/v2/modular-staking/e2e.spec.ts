@@ -14,6 +14,7 @@ import {ethers} from "hardhat";
 import {expect} from "chai";
 import {parseEther, ZeroAddress} from "ethers";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
+import {finalizeFunded} from "./helpers/queueFunding";
 
 describe("SharedStake V2 E2E", () => {
   let deployer: SignerWithAddress,
@@ -179,7 +180,7 @@ describe("SharedStake V2 E2E", () => {
   // ── Step 8: Guardian finalizes ──────────────────────────────────────────────
 
   it("Step 8: Gov finalizes withdrawal batch with ETH", async () => {
-    await withdrawalQueue.connect(gov).finalize(1, {value: parseEther("1")});
+    await finalizeFunded(withdrawalQueue, gov, 1, parseEther("1"));
 
     const req = await withdrawalQueue.getRequest(1);
     expect(req.finalized).to.be.true;
