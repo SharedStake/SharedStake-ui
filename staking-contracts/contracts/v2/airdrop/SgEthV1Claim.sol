@@ -10,10 +10,9 @@ import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProo
 
 /// @title SgEthV1Claim
 /// @notice Non-transferable-by-default receipt token for selected sgETH V1 loss recipients.
-/// @dev This is a receipt for loss recipients of the SharedDeposit sgETH token on mainnet,
-///      0x9e52dB44d62A8c9762FA847Bd2eBa9d0585782d1 (deploy_log 2023-07-19). This contract never reads that token.
-///      While transfers are disabled, holders may burn their own balance, or approve a redemption contract
-///      to call `burnFrom`. There is no privileged burn: burning another account's balance needs its allowance.
+/// @dev Receipt token for eligible Merkle-root claimants; this contract never reads external tokens.
+///      While transfers are disabled, holders may burn their own balance, or approve a spender to call
+///      `burnFrom`. There is no privileged burn: burning another account's balance needs its allowance.
 ///      Pause affects claims only; burning works while paused.
 ///      Claims use OpenZeppelin StandardMerkleTree-compatible double-hash leaves:
 ///      keccak256(bytes.concat(keccak256(abi.encode(index, account, amount)))).
@@ -24,6 +23,7 @@ contract SgEthV1Claim is ERC20, ERC20Burnable, AccessControl, Pausable, Reentran
     // solhint-disable-next-line immutable-vars-naming
     bytes32 public immutable merkleRoot;
     bool public transfersEnabled;
+    /// @notice Cumulative claimed amount; not reduced by burns (use `totalSupply()` for unburned receipts).
     uint256 public totalClaimed;
 
     mapping(uint256 => uint256) private claimedBitMap;
