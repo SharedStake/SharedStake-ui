@@ -137,6 +137,10 @@ describe("OldVeth2WithdrawalQueue", () => {
       await hre.network.provider.request({method: "hardhat_impersonateAccount", params: [timelock]});
       await hre.network.provider.send("hardhat_setBalance", [timelock, "0xDE0B6B3A7640000"]);
       const tl = await ethers.getSigner(timelock);
+      expect(after.configFailures.filter((f: string) => f.includes("keeper lacks"))).to.deep.equal([]);
+      await q.connect(tl).revokeRole(FINALIZER_ROLE, bob.address);
+      expect((await verifyDeployment(hre)).configFailures).to.include("OldVeth2WithdrawalQueue: keeper lacks FINALIZER");
+      await q.connect(tl).grantRole(FINALIZER_ROLE, bob.address);
       await expect(q.connect(tl).revokeRole(GUARDIAN_ROLE, alice.address)).not.to.be.reverted;
       await expect(q.connect(tl).revokeRole(GUARDIAN_ROLE, timelock))
         .to.be.revertedWithCustomError(q, "CannotRemoveLastGuardian");
