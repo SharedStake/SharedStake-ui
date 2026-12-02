@@ -438,6 +438,11 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     ///      The loss cap is per report (adapters enforce the minimum report interval); the adapters'
     ///      `maxSlashBps` is no longer used. A zero baseline requires a live GOV gain override for
     ///      CL recovery when shares exist.
+    ///      Fees: every booked gain is charged, including a gain that only restores an earlier booked
+    ///      loss (a written-off deposit that later appears, or an under-report corrected later). There
+    ///      is no high-water mark; a make-good of fees charged on restored principal is a governance
+    ///      decision (e.g. a treasury transfer offsetting the minted fee shares, which also go to
+    ///      operators and any debt pool or referrals).
     function reportModuleBeaconBalance(
         bytes32 moduleId,
         uint256 newTarget,
