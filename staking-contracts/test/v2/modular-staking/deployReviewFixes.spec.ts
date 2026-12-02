@@ -68,6 +68,31 @@ describe("deploy review fixes (D-01 .. D-04)", function () {
     });
   }
 
+  it("018 rejects a post-wiring FeeController debtPool mismatch", async () => {
+    await deployments.fixture(["modular-staking"]);
+    const ship = await Ship.init(hre);
+    const originalInit = Ship.init;
+    const originalConnect = ship.connect;
+    ship.connect = (async (factory: any, ...args: any[]) => {
+      const contract = await (originalConnect as any)(factory, ...args);
+      if (factory !== FeeController__factory) return contract;
+      let reads = 0;
+      return new Proxy(contract, {
+        get(target, property) {
+          if (property === "debtPool") return async () => ++reads === 1 ? target.debtPool() : ZeroAddress;
+          const value = (target as any)[property];
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    }) as typeof ship.connect;
+    Ship.init = async () => ship;
+    try {
+      await expect(deploy018(hre)).to.be.rejectedWith(/FeeController\.debtPool\(\) assertion failed/);
+    } finally {
+      Ship.init = originalInit;
+    }
+  });
+
   describe("D-01: 014_governance SGT validation on non-local networks", () => {
     beforeEach(async () => {
       await deployments.fixture(["stToken"]);
@@ -440,26 +465,32 @@ describe("deploy review fixes (D-01 .. D-04)", function () {
         const {deployer} = await hre.getNamedAccounts();
         const GOV = ethers.keccak256(ethers.toUtf8Bytes("GOV"));
         await hre.network.provider.request({method: "hardhat_impersonateAccount", params: [tl]});
-        await hre.network.provider.request({method: "hardhat_setBalance", params: [tl, "0xDE0B6B3A7640000"]});
-        const tlSigner = await ethers.getSigner(tl);
-        await (await adapter.connect(tlSigner).grantRole(GOV, deployer)).wait();
-        const leaked = await mod.verifyDeployment(hre);
-        expect(leaked.failures.some((f: any) => f.contractName === "OracleAdapterValidator" && f.role === "GOV")).to.eq(true);
-        await (await adapter.connect(tlSigner).revokeRole(GOV, deployer)).wait();
-        await hre.network.provider.request({method: "hardhat_stopImpersonatingAccount", params: [tl]});
+        try {
+          await hre.network.provider.request({method: "hardhat_setBalance", params: [tl, "0xDE0B6B3A7640000"]});
+          const tlSigner = await ethers.getSigner(tl);
+          await (await adapter.connect(tlSigner).grantRole(GOV, deployer)).wait();
+          const leaked = await mod.verifyDeployment(hre);
+          expect(leaked.failures.some((f: any) => f.contractName === "OracleAdapterValidator" && f.role === "GOV")).to.eq(true);
+          await (await adapter.connect(tlSigner).revokeRole(GOV, deployer)).wait();
+        } finally {
+          await hre.network.provider.request({method: "hardhat_stopImpersonatingAccount", params: [tl]});
+        }
       }
 
       // Clear FeeController.debtPool via timelock impersonation and verify failure is detected.
       const timelockAddr = (await deployments.get("GovernanceTimelock")).address;
       const feeControllerAddr = (await deployments.get("FeeController")).address;
       await hre.network.provider.request({method: "hardhat_impersonateAccount", params: [timelockAddr]});
-      await hre.network.provider.send("hardhat_setBalance", [timelockAddr, "0x1000000000000000000"]);
-      const timelockSigner = await ethers.getSigner(timelockAddr);
-      const feeController = FeeController__factory.connect(feeControllerAddr, timelockSigner);
-      const [treasury, operator] = await feeController.getRecipients();
-      const referralRegistry = await feeController.referralRegistry();
-      await (await feeController.setRecipients(treasury, operator, referralRegistry, ZeroAddress)).wait();
-      await hre.network.provider.request({method: "hardhat_stopImpersonatingAccount", params: [timelockAddr]});
+      try {
+        await hre.network.provider.send("hardhat_setBalance", [timelockAddr, "0x1000000000000000000"]);
+        const timelockSigner = await ethers.getSigner(timelockAddr);
+        const feeController = FeeController__factory.connect(feeControllerAddr, timelockSigner);
+        const [treasury, operator] = await feeController.getRecipients();
+        const referralRegistry = await feeController.referralRegistry();
+        await (await feeController.setRecipients(treasury, operator, referralRegistry, ZeroAddress)).wait();
+      } finally {
+        await hre.network.provider.request({method: "hardhat_stopImpersonatingAccount", params: [timelockAddr]});
+      }
 
       const broken = await mod.verifyDeployment(hre);
       expect(broken.configFailures.some((f: string) => /FeeController\.debtPool/.test(f))).to.eq(true);
@@ -544,43 +575,108 @@ describe("deploy review fixes (D-01 .. D-04)", function () {
       const tl = (await deployments.get("GovernanceTimelock")).address;
       const named = await hre.getNamedAccounts();
       await hre.network.provider.request({method: "hardhat_impersonateAccount", params: [tl]});
-      await hre.network.provider.send("hardhat_setBalance", [tl, "0x1000000000000000000"]);
-      const signer = await ethers.getSigner(tl);
-      const router = await ethers.getContractAt("StakingRouter", (await deployments.get("StakingRouter")).address, signer);
-      const registry = await ethers.getContractAt("InstitutionalPolicyRegistry", (await deployments.get("InstitutionalPolicyRegistry")).address, signer);
-      const admin = await router.DEFAULT_ADMIN_ROLE();
-      const guardian = await router.GUARDIAN();
-      const expectedGrants: [string, string][] = [
-        ["StakingRouter", "GOV"], ["StakingRouter", "GUARDIAN"],
-        ["WithdrawalQueueV2", "ORACLE"], ["InstitutionalPolicyRegistry", "POLICY_ADMIN"],
-        ["ReferralCodeRegistry", "CODE_ADMIN"], ["DebtPool", "ADMIN"],
-      ];
-      for (const [name, role] of expectedGrants) {
-        const deployment = await deployments.get(name);
-        const contract = await ethers.getContractAt(deployment.abi, deployment.address, signer) as any;
-        await (await contract.revokeRole(await contract[role](), tl)).wait();
+      try {
+        await hre.network.provider.send("hardhat_setBalance", [tl, "0x1000000000000000000"]);
+        const signer = await ethers.getSigner(tl);
+        const router = await ethers.getContractAt("StakingRouter", (await deployments.get("StakingRouter")).address, signer);
+        const registry = await ethers.getContractAt("InstitutionalPolicyRegistry", (await deployments.get("InstitutionalPolicyRegistry")).address, signer);
+        const admin = await router.DEFAULT_ADMIN_ROLE();
+        const guardian = await router.GUARDIAN();
+        const expectedGrants: [string, string][] = [
+          ["StakingRouter", "GOV"], ["StakingRouter", "GUARDIAN"],
+          ["WithdrawalQueueV2", "ORACLE"], ["InstitutionalPolicyRegistry", "POLICY_ADMIN"],
+          ["ReferralCodeRegistry", "CODE_ADMIN"], ["DebtPool", "ADMIN"],
+        ];
+        for (const [name, role] of expectedGrants) {
+          const deployment = await deployments.get(name);
+          const contract = await ethers.getContractAt(deployment.abi, deployment.address, signer) as any;
+          await (await contract.revokeRole(await contract[role](), tl)).wait();
+        }
+        await (await router.revokeRole(guardian, named.alice)).wait();
+        await (await router.revokeRole(admin, tl)).wait();
+        await (await registry.grantRole(await registry.DEFAULT_ADMIN_ROLE(), named.deployer)).wait();
+        const contractRoles: [string, string][] = [
+          ["DebtPool", "ADMIN"], ["DebtPool", "FEE_CONTROLLER"],
+          ["ReferralRegistry", "FEE_CTRL"], ["ReferralRegistry", "ROUTER"],
+          ["InstitutionalPolicyRegistry", "POLICY_ADMIN"], ["ReferralCodeRegistry", "CODE_ADMIN"],
+          ["OperatorRegistry", "CALLER"],
+        ];
+        for (const [name, role] of contractRoles) {
+          const deployment = await deployments.get(name);
+          const contract = await ethers.getContractAt(deployment.abi, deployment.address, signer) as any;
+          await (await contract.grantRole(await contract[role](), named.deployer)).wait();
+        }
+        const result = await mod.verifyDeployment(hre);
+        expect(result.configFailures).to.include("StakingRouter: timelock lacks DEFAULT_ADMIN_ROLE");
+        expect(result.configFailures).to.include("StakingRouter: guardian lacks GUARDIAN");
+        for (const [name, role] of expectedGrants) expect(result.configFailures).to.include(`${name}: timelock lacks ${role}`);
+        expect(result.failures.some((f: any) => f.contractName === "InstitutionalPolicyRegistry" && f.role === "DEFAULT_ADMIN_ROLE")).to.eq(true);
+        for (const [name, role] of contractRoles) expect(result.failures.some((f: any) => f.contractName === name && f.role === role)).to.eq(true);
+      } finally {
+        await hre.network.provider.request({method: "hardhat_stopImpersonatingAccount", params: [tl]});
       }
-      await (await router.revokeRole(guardian, named.alice)).wait();
-      await (await router.revokeRole(admin, tl)).wait();
-      await (await registry.grantRole(await registry.DEFAULT_ADMIN_ROLE(), named.deployer)).wait();
-      const contractRoles: [string, string][] = [
-        ["DebtPool", "ADMIN"], ["DebtPool", "FEE_CONTROLLER"],
-        ["ReferralRegistry", "FEE_CTRL"], ["ReferralRegistry", "ROUTER"],
-        ["InstitutionalPolicyRegistry", "POLICY_ADMIN"], ["ReferralCodeRegistry", "CODE_ADMIN"],
-        ["OperatorRegistry", "CALLER"],
-      ];
-      for (const [name, role] of contractRoles) {
-        const deployment = await deployments.get(name);
-        const contract = await ethers.getContractAt(deployment.abi, deployment.address, signer) as any;
-        await (await contract.grantRole(await contract[role](), named.deployer)).wait();
+    });
+
+    it("verifies StToken timelock DEFAULT_ADMIN_ROLE and flags EOA DEFAULT_ADMIN_ROLE / PROPOSER_ROLE on GovernanceTimelock", async () => {
+      await deployments.fixture(["modular-staking"]);
+      const mod = await import("../../../scripts/verify-deployment");
+      const tlDeployment = await deployments.get("GovernanceTimelock");
+      const tl = tlDeployment.address;
+      const named = await hre.getNamedAccounts();
+
+      await hre.network.provider.request({method: "hardhat_impersonateAccount", params: [tl]});
+      try {
+        await hre.network.provider.send("hardhat_setBalance", [tl, "0x1000000000000000000"]);
+        const signer = await ethers.getSigner(tl);
+        const stToken = await ethers.getContractAt("StToken", (await deployments.get("StToken")).address, signer);
+        const timelock = await ethers.getContractAt("GovernanceTimelock", tl, signer);
+
+        await (await stToken.transferAdmin(named.alice)).wait();
+        await (await timelock.grantRole(await timelock.PROPOSER_ROLE(), named.deployer)).wait();
+
+        const result = await mod.verifyDeployment(hre);
+        expect(result.configFailures).to.include("StToken: timelock lacks DEFAULT_ADMIN_ROLE");
+        expect(
+          result.failures.some((f: any) => f.contractName === "GovernanceTimelock" && f.role === "PROPOSER_ROLE" && f.isEOA),
+        ).to.eq(true);
+      } finally {
+        await hre.network.provider.request({method: "hardhat_stopImpersonatingAccount", params: [tl]});
       }
+
+      // Also verify GovernanceTimelock.DEFAULT_ADMIN_ROLE EOA detection using an AccessControl deployment where deployer holds DEFAULT_ADMIN_ROLE.
+      const freshAdmin = await (await ethers.getContractFactory("StToken")).deploy();
+      await freshAdmin.waitForDeployment();
+      await deployments.save("GovernanceTimelock", {
+        address: await freshAdmin.getAddress(),
+        abi: tlDeployment.abi,
+      });
+      const adminResult = await mod.verifyDeployment(hre);
+      expect(
+        adminResult.failures.some(
+          (f: any) => f.contractName === "GovernanceTimelock" && f.role === "DEFAULT_ADMIN_ROLE" && f.isEOA,
+        ),
+      ).to.eq(true);
+    });
+
+    it("fails closed when a role explicitly keyed in CONTRACT_ROLES or expected grants is missing from its ABI", async () => {
+      await deployments.fixture(["modular-staking"]);
+      const mod = await import("../../../scripts/verify-deployment");
+
+      const debtPool = await deployments.get("DebtPool");
+      await deployments.save("DebtPool", {
+        ...debtPool,
+        abi: (debtPool.abi as any[]).filter((f: any) => f.name !== "FEE_CONTROLLER"),
+      });
+
+      const queue = await deployments.get("WithdrawalQueueV2");
+      await deployments.save("WithdrawalQueueV2", {
+        ...queue,
+        abi: (queue.abi as any[]).filter((f: any) => f.name !== "ORACLE"),
+      });
+
       const result = await mod.verifyDeployment(hre);
-      expect(result.configFailures).to.include("StakingRouter: timelock lacks DEFAULT_ADMIN_ROLE");
-      expect(result.configFailures).to.include("StakingRouter: guardian lacks GUARDIAN");
-      for (const [name, role] of expectedGrants) expect(result.configFailures).to.include(`${name}: timelock lacks ${role}`);
-      expect(result.failures.some((f: any) => f.contractName === "InstitutionalPolicyRegistry" && f.role === "DEFAULT_ADMIN_ROLE")).to.eq(true);
-      for (const [name, role] of contractRoles) expect(result.failures.some((f: any) => f.contractName === name && f.role === role)).to.eq(true);
-      await hre.network.provider.request({method: "hardhat_stopImpersonatingAccount", params: [tl]});
+      expect(result.configFailures).to.include("DebtPool: missing FEE_CONTROLLER getter");
+      expect(result.configFailures).to.include("WithdrawalQueueV2: missing ORACLE getter");
     });
   });
 

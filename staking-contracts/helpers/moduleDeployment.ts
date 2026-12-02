@@ -87,16 +87,16 @@ export function readFirstBooleanEnv(keys: string[]): boolean | undefined {
   return undefined;
 }
 
-/**
- * Resolve whether a module should be paused immediately after registration.
- * Non-local deployments default to dark-launch mode; local/hardhat deployments
- * default to enabled so local integration tests keep working.
- */
 /** V2_ETH_ONLY: the launch accepts ETH only (no LST modules). Strict: an unrecognised value throws instead of failing open. */
 export function isEthOnlyLaunch(): boolean {
   return readFirstBooleanEnv(["V2_ETH_ONLY"]) === true;
 }
 
+/**
+ * Resolve whether a module should be paused immediately after registration.
+ * Non-local deployments default to dark-launch mode; local/hardhat deployments
+ * default to enabled so local integration tests keep working.
+ */
 export function readPauseAfterRegistration(hre: HardhatRuntimeEnvironment, envKeys: string[], label: string): boolean {
   const configured = readFirstBooleanEnv(envKeys);
   if (configured !== undefined) return configured;
@@ -225,6 +225,8 @@ export async function registerOrUpdateModule(
 
   let seedError: unknown;
   try {
+    // Check paused-and-unseeded state before mutating defaultModuleId so a rerun aborts cleanly.
+    if (opts.seed) await assertNotPausedBeforeSeed(router, moduleId, opts.seed, name);
     // Everything after registration sits inside this try, so a requested pause runs even if a later step fails.
     if (opts.setDefault) {
       const currentDefault: string = await router.defaultModuleId();
@@ -266,6 +268,28 @@ export async function registerOrUpdateModule(
   }
 }
 
+/** Abort with manual recovery instructions if the module is paused while share supply is still empty. */
+async function assertNotPausedBeforeSeed(
+  router: any,
+  moduleId: string,
+  seed: {amountWei: bigint; stToken: any},
+  name: string,
+): Promise<boolean> {
+  if ((await seed.stToken.getTotalShares()) !== 0n) return false;
+  const info = await router.modules(moduleId);
+  if (info.paused ?? info[4]) {
+    // A previous run failed after registration and the dark-launch pause fired. Unpausing here would open
+    // an unseeded module (first mint exposed), so stop and name the manual recovery instead.
+    throw new Error(
+      `[${name}] Module is paused and the router has no shares (an earlier run failed after registration). ` +
+        `The script will not unpause an unseeded module. Recover by hand: GOV unpauseModule(${moduleId}) and ` +
+        `submitToModule(${moduleId}, 0x0) with value: ${seed.amountWei} wei in one private bundle (or atomic batch), ` +
+        `then GUARDIAN pauseModule if dark launch is wanted; then rerun. See DEPLOYMENT_GUIDE "Module Paused Before Seed".`,
+    );
+  }
+  return true;
+}
+
 /** Makes the first deposit (if supply is empty) and asserts dead shares exist and rate is 1.0. */
 export async function seedRouter(
   router: any,
@@ -274,18 +298,7 @@ export async function seedRouter(
   name: string,
 ): Promise<void> {
   const {signer, amountWei, stToken} = seed;
-  if ((await stToken.getTotalShares()) === 0n) {
-    const info = await router.modules(moduleId);
-    if (info.paused ?? info[4]) {
-      // A previous run failed after registration and the dark-launch pause fired. Unpausing here would open
-      // an unseeded module (first mint exposed), so stop and name the manual recovery instead.
-      throw new Error(
-        `[${name}] Module is paused and the router has no shares (an earlier run failed after registration). ` +
-          `The script will not unpause an unseeded module. Recover by hand: GOV unpauseModule(${moduleId}) and ` +
-          `submitToModule(${moduleId}, 0x0) with the seed in the same block, then GUARDIAN pauseModule if dark launch ` +
-          `is wanted; then rerun. See DEPLOYMENT_GUIDE "Module Paused Before Seed".`,
-      );
-    }
+  if (await assertNotPausedBeforeSeed(router, moduleId, seed, name)) {
     console.log(`  [${name}] Seeding router with ${amountWei} wei...`);
     await waitForMined(router.connect(signer).submitToModule(moduleId, "0x0000000000000000000000000000000000000000", {value: amountWei}));
   }
