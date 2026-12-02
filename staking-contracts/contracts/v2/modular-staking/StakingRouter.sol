@@ -438,6 +438,8 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     ///      The loss cap is per report (adapters enforce the minimum report interval); the adapters'
     ///      `maxSlashBps` is no longer used. A zero baseline requires a live GOV gain override for
     ///      CL recovery when shares exist.
+    ///      Fees: an accepted loss adds to `moduleUnrecoveredLoss`; a later booked gain pays that down
+    ///      first and only the remainder is passed to fee minting (fees only above the previous high).
     function reportModuleBeaconBalance(
         bytes32 moduleId,
         uint256 newTarget,
@@ -487,8 +489,11 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
             if (booked != 0) {
                 uint256 postPool = currentPooled + booked;
                 ST_TOKEN.setTotalPooledEther(postPool);
-                if (address(feeController) != address(0)) {
-                    _distributeFees(moduleId, booked, postPool);
+                uint256 unrecovered = moduleUnrecoveredLoss[moduleId];
+                uint256 madeGood = booked < unrecovered ? booked : unrecovered;
+                if (madeGood != 0) moduleUnrecoveredLoss[moduleId] = unrecovered - madeGood;
+                if (address(feeController) != address(0) && booked > madeGood) {
+                    _distributeFees(moduleId, booked - madeGood, postPool);
                 }
             }
             delta = _signedDelta(booked, false);
@@ -504,6 +509,7 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
                 emit LossOverrideConsumed(moduleId, netLoss);
             }
             delete lossOverride[moduleId];
+            moduleUnrecoveredLoss[moduleId] += netLoss;
             _applyPoolLoss(moduleId, currentPooled, netLoss);
             delta = _signedDelta(netLoss, true);
         }
@@ -1074,7 +1080,13 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         }
     }
 
+    /// @notice Per-module net losses booked by reports and not yet earned back. A later gain first
+    ///         pays this down with no protocol fee; only the part above the previous high is charged.
+    ///         Appended after all earlier state (takes one slot from `__gap`).
+    mapping(bytes32 => uint256) public moduleUnrecoveredLoss;
+
     // ── Storage gap ─────────────────────────────────────────────────────────────
-    // 46 - 5 new slots (maxLossBps, moduleReportRefTime, lossOverride, gainOverride, _validatorModuleIds)
-    uint256[41] private __gap;
+    // 46 - 6 new slots (maxLossBps, moduleReportRefTime, lossOverride, gainOverride, _validatorModuleIds,
+    // moduleUnrecoveredLoss)
+    uint256[40] private __gap;
 }
