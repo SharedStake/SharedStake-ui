@@ -335,5 +335,6 @@ func.dependencies = [
   "institutionalPolicyRegistry",
   "operator-registry",
   "migration",
+  "sgeth-v1-claim",
   "governance",
 ];

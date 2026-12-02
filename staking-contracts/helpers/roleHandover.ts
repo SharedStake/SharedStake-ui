@@ -16,6 +16,7 @@ export const GOVERNED_DEPLOYMENTS = [
   "DebtPool",
   "OperatorRegistry",
   "OldVeth2WithdrawalQueue",
+  "SgEthV1Claim",
 ];
 
 /** Operational roles 015 hands to the keeper; the 015 post-condition and verify-deployment both check them. */

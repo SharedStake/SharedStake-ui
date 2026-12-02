@@ -27,6 +27,7 @@ This guide documents the deployment sequence for the SharedStake V2 modular stak
 | 19  | 019_institutionalPolicyRegistry.ts | InstitutionalPolicyRegistry | V2_GOV_ADDRESS                                  | Optional module policy gates                                                                                      |
 | 20  | 020_operatorRegistry.ts            | OperatorRegistry            | V2_GOV_ADDRESS, V2_SGT_ADDRESS                  | Sets default bond config, optional NFT credit, grants CALLER to ValidatorModule                                   |
 | 21  | 021_migrationHelper.ts             | MigrationHelper             | V2_GOV_ADDRESS                                  | Deploys non-custodial migration signal helper for router replacement notices                                      |
+| 22  | 022_sgethV1Claim.ts                | SgEthV1Claim                | SGETH_V1_CLAIM_ROOT, optional SGETH_V1_CLAIM_GUARDIAN, optional SGETH_V1_CLAIM_TRANSFERS_ENABLED | Deploys the sgETH V1 loss receipt-token Merkle claim contract |
 | 23  | 023_oldVeth2WithdrawalQueue.ts     | OldVeth2WithdrawalQueue     | V2_GOV_ADDRESS, V2_OLD_VETH2_ADDRESS, V2_OLD_VETH2_REDEMPTION_RATE | Deploys standalone FIFO queue for legacy vEth2 redemptions                                                        |
 
 ## Environment Variables

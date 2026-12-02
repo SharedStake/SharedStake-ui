@@ -9,6 +9,7 @@
   "quorumOracleAdapter": "0xD63E39dD4EC7BFB901C7a77aa0470E1D9aD67FF8",
   "referralCodeRegistry": "0x6d7935EB1e1828D89Dd151B31382e4eE13C7aa24",
   "referralRegistry": "0x75839350cF92Fd20f56f275d8066C19f62cF5011",
+  "sgethV1Claim": "",
   "sgtV2": "0xB45052DD52e14591C5cb4307e8fbd4bC11608f20",
   "sharedStakeGovernor": "0x9E6b222a71644484b6E9eb67bD8400128e0c3fb8",
   "stToken": "0x2346FBe00d3BC80f2E6BBE6CF6e65EF7b45D6395",
