@@ -24,13 +24,19 @@ interface RoleCheck {
   isEOA: boolean;
 }
 
-const ADMIN_CLASS_ROLES = new Set(["DEFAULT_ADMIN_ROLE", "GOV", "GUARDIAN", "MINTER"]);
+const ADMIN_CLASS_ROLES = new Set(["DEFAULT_ADMIN_ROLE", "GOV", "GUARDIAN", "MINTER", "PROPOSER_ROLE"]);
 const CONTRACT_ROLES: Record<string, string[]> = {
   DebtPool: ["ADMIN", "FEE_CONTROLLER"], // 015 assigns ADMIN to the timelock; 018 assigns FEE_CONTROLLER to the router.
   ReferralRegistry: ["FEE_CTRL", "ROUTER"], // 017 assigns these roles to router/core contracts.
   InstitutionalPolicyRegistry: ["POLICY_ADMIN"], // 015 assigns policy administration to the timelock.
   ReferralCodeRegistry: ["CODE_ADMIN"], // 015 assigns code administration to the timelock.
   OperatorRegistry: ["CALLER"], // 015 assigns CALLER to ValidatorModule.
+};
+const EXPECTED_TIMELOCK_ROLES: Record<string, string[]> = {
+  DebtPool: ["ADMIN"],
+  WithdrawalQueueV2: ["ORACLE"],
+  InstitutionalPolicyRegistry: ["POLICY_ADMIN"],
+  ReferralCodeRegistry: ["CODE_ADMIN"],
 };
 
 /** Failures for any of `signers` still holding EXECUTOR_ROLE or CANCELLER_ROLE on the timelock. */
@@ -171,14 +177,35 @@ export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = 
     } catch (error) {
       configFailures.push(`handover parties: ${error}`);
     }
+    await checkRole("GovernanceTimelock", timelock.address, "DEFAULT_ADMIN_ROLE", "DEFAULT_ADMIN_ROLE");
+    await checkRole("GovernanceTimelock", timelock.address, "PROPOSER_ROLE", "PROPOSER_ROLE");
+    const stTokenDeployment = await deploymentsManager.getOrNull("StToken");
+    if (stTokenDeployment?.address) {
+      try {
+        const stToken = await ethersClient.getContractAt("AccessControl", stTokenDeployment.address);
+        governedAdminChecked++;
+        if (!(await stToken.hasRole(await stToken.DEFAULT_ADMIN_ROLE(), timelock.address))) {
+          configFailures.push("StToken: timelock lacks DEFAULT_ADMIN_ROLE");
+        }
+      } catch (error) {
+        configFailures.push(`StToken: governance grant check failed: ${error}`);
+      }
+    }
   }
   for (const name of GOVERNED_DEPLOYMENTS) {
     const deployment = await deploymentsManager.getOrNull(name);
     if (!deployment) continue;
     const hasGetter = (role: string) => deployment.abi.some((f: any) =>
       f.type === "function" && f.name === role && f.inputs?.length === 0 && f.outputs?.[0]?.type === "bytes32");
-    const roles = ["DEFAULT_ADMIN_ROLE", "GOV", "GUARDIAN", "ORACLE", "SUBMITTER", "NODE_OPERATOR",
-      ...(CONTRACT_ROLES[name] ?? [])].filter(role => hasGetter(role));
+    const genericRoles = ["DEFAULT_ADMIN_ROLE", "GOV", "GUARDIAN", "ORACLE", "SUBMITTER", "NODE_OPERATOR"]
+      .filter(hasGetter);
+    const contractSpecificRoles = CONTRACT_ROLES[name] ?? [];
+    const presentSpecificRoles: string[] = [];
+    for (const role of contractSpecificRoles) {
+      if (hasGetter(role)) presentSpecificRoles.push(role);
+      else configFailures.push(`${name}: missing ${role} getter`);
+    }
+    const roles = [...new Set([...genericRoles, ...presentSpecificRoles])];
     try {
       const contract = await ethersClient.getContractAt(deployment.abi, deployment.address) as any;
       for (const role of roles) await checkRole(name, deployment.address, [await contract[role]()], role);
@@ -189,11 +216,16 @@ export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = 
     if (!hasGetter("DEFAULT_ADMIN_ROLE")) configFailures.push(`${name}: missing DEFAULT_ADMIN_ROLE getter`);
     try {
       const contract = await ethersClient.getContractAt(deployment.abi, deployment.address) as any;
-      const expected = ["DEFAULT_ADMIN_ROLE", "GOV", "GUARDIAN",
-        ...(name === "DebtPool" ? ["ADMIN"] : []),
-        ...(name === "WithdrawalQueueV2" ? ["ORACLE"] : []),
-        ...(name === "InstitutionalPolicyRegistry" ? ["POLICY_ADMIN"] : []),
-        ...(name === "ReferralCodeRegistry" ? ["CODE_ADMIN"] : [])].filter(hasGetter);
+      const expectedGeneric = ["DEFAULT_ADMIN_ROLE", "GOV", "GUARDIAN"].filter(hasGetter);
+      const expectedSpecific: string[] = [];
+      for (const role of EXPECTED_TIMELOCK_ROLES[name] ?? []) {
+        if (hasGetter(role)) {
+          expectedSpecific.push(role);
+        } else if (!contractSpecificRoles.includes(role)) {
+          configFailures.push(`${name}: missing ${role} getter`);
+        }
+      }
+      const expected = [...new Set([...expectedGeneric, ...expectedSpecific])];
       for (const role of expected) {
         const id = await contract[role]();
         if (!(await contract.hasRole(id, timelock.address))) configFailures.push(`${name}: timelock lacks ${role}`);
