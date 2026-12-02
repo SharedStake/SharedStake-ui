@@ -1176,8 +1176,8 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     ///         receipts (or a zero-baseline recovery), with the full gain at most `maxGain`, on
     ///         `moduleId` until `expiry`.
     /// @dev GOV only. Expiry is at most 3 days ahead. Replaces any existing override on `moduleId`.
-    ///      Gain-only: does not authorise over-cap losses. Single-use and cleared on consumption or
-    ///      any accepted loss report.
+    ///      Gain-only: does not authorise over-cap losses. Single-use and cleared on consumption only;
+    ///      a loss report does not clear it, and GUARDIAN cannot overwrite it while live.
     function setGainOverride(bytes32 moduleId, uint256 maxGain, uint256 expiry) external onlyRole(GOV) {
         _setOverride(moduleId, maxGain, expiry, true);
         emit GainOverrideSet(moduleId, maxGain, expiry);
