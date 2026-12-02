@@ -129,7 +129,7 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     ///         A module reporting `newBeaconBalance > prior * (1 + maxDeltaBps/10000)`
     ///         defers surplus creditable EL receipts at the module, or reverts if the
     ///         excess is CL-only without a live GOV gain override (`setGainOverride`)
-    ///         covering the gain. Prevents a compromised/buggy module from inflating
+    ///         covering the CL gain (booked total capped at the override). Prevents a compromised/buggy module from inflating
     ///         `totalPooledEther` and diluting all stakers' shares.
     ///         Default 100 = 1% (safe for mainnet). Can be raised temporarily
     ///         via governance during high-reward periods (e.g. post-Merge).
@@ -430,7 +430,8 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     ///      When `ST_TOKEN.getTotalShares() == 0`, nothing is credited (carry stays uncredited at
     ///      the module). Gains (CL + credited) above `maxDeltaBps` of the baseline defer the surplus
     ///      credit (carry stays uncredited at the module); a CL-only excess needs a live GOV gain
-    ///      override (`gainOverride`) covering the gain (bounded by its amount) or reverts. Net
+    ///      override (`gainOverride`) covering the CL gain or reverts; with it, credited ETH is capped
+    ///      so the booked gain stays within the override amount (the rest is deferred). Net
     ///      losses above `maxLossBps` need a live GUARDIAN loss override (`lossOverride`) covering
     ///      `netLoss`. A loss override never authorises a gain and a gain override never authorises
     ///      a loss. Any accepted loss report clears the loss override; a gain report that uses the
@@ -476,13 +477,18 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
                 if (gain > cap) {
                     uint256 excess = gain - cap;
                     if (excess > creditable) {
+                        // CL-only excess: the override must cover the CL gain; arrived ETH is credited only
+                        // up to the approved amount and the rest stays deferred at the module.
+                        uint256 clGain = gain - creditable;
                         DeltaOverride storage o = gainOverride[moduleId];
-                        if (o.expiry < block.timestamp || o.maxAmount < gain) {
+                        if (o.expiry < block.timestamp || o.maxAmount < clGain) {
                             if (prior == 0) revert BeaconBaselineNotInitialized(moduleId, newTarget);
                             revert BeaconReportSanityFailed(moduleId, (gain * 10000) / prior, maxDeltaBps);
                         }
+                        uint256 room = o.maxAmount - clGain;
+                        if (credited > room) credited = room;
                         delete gainOverride[moduleId];
-                        emit GainOverrideConsumed(moduleId, gain);
+                        emit GainOverrideConsumed(moduleId, clGain + credited);
                     } else if (prior != 0) {
                         credited = creditable - excess;
                     }
@@ -1003,8 +1009,9 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     }
 
     /// @notice Allow one gain above `maxDeltaBps` whose excess is not covered by creditable EL
-    ///         receipts (or a zero-baseline recovery), with the full gain at most `maxGain`, on
-    ///         `moduleId` for `duration` seconds.
+    ///         receipts (or a zero-baseline recovery), with the CL gain at most `maxGain`, on
+    ///         `moduleId` for `duration` seconds. EL receipts credited in the same report are capped so
+    ///         the booked total stays within `maxGain`; the rest stays deferred at the module.
     /// @dev GOV only. Replaces any existing gain override on `moduleId`.
     ///      Gain-only: does not authorise over-cap losses. Single-use; cleared on consumption only. Stored apart from the
     ///      GUARDIAN loss override, so neither role can overwrite or clear the other's.

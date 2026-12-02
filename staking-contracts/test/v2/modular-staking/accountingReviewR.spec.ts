@@ -295,19 +295,34 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       expect(await r.lossOverride(c.moduleId)).to.deep.equal([E("32"), BigInt(now + 86400)]);
     });
 
-    it("an override must cover CL recovery plus absorbed ETH", async () => {
+    it("an override must cover the CL recovery; absorbed ETH is credited only within it", async () => {
       const c = await writtenOff();
       const r = await ethers.getContractAt("StakingRouter", c.routerAddr);
+      const vm = await ethers.getContractAt("ValidatorModule", c.vmAddr);
       await c.donor.sendTransaction({to: c.vmAddr, value: E("1")});
-      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), 86400);
+      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("31"), 86400); // below the CL recovery
       await expect(c.report(1, E("32"), E("1"))).to.be.revertedWithCustomError(r, "BeaconBaselineNotInitialized");
-      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("33"), 86400);
-      const before = await c.pooled();
-      const ts = await c.nextTs();
+
+      const snap = await network.provider.send("evm_snapshot", []);
+      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), 86400); // covers CL only
+      let before = await c.pooled();
+      let ts = await c.nextTs();
+      await network.provider.send("evm_setNextBlockTimestamp", [ts]);
+      await expect(c.vm.connect(c.oracle).reportBeacon(1, E("32"), E("1"), ts))
+        .to.emit(r, "GainOverrideConsumed").withArgs(c.moduleId, E("32"));
+      expect(await c.pooled()).to.eq(before + E("32"));
+      expect(await vm.uncreditedEther()).to.eq(E("1")); // deferred, not lost
+      await c.assertI1();
+      await network.provider.send("evm_revert", [snap]);
+
+      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("33"), 86400); // CL + absorbed
+      before = await c.pooled();
+      ts = await c.nextTs();
       await network.provider.send("evm_setNextBlockTimestamp", [ts]);
       await expect(c.vm.connect(c.oracle).reportBeacon(1, E("32"), E("1"), ts))
         .to.emit(r, "GainOverrideConsumed").withArgs(c.moduleId, E("33"));
       expect(await c.pooled()).to.eq(before + E("33"));
+      expect(await vm.uncreditedEther()).to.eq(0n);
       await c.assertI1();
     });
 
@@ -424,7 +439,7 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       await c.assertI1();
     });
 
-    it("an override must cover the whole net gain (CL + EL), and repeating cumulative receipts credits nothing", async () => {
+    it("an override must cover the CL gain; the booked total stays within it, and repeating cumulative receipts credits nothing", async () => {
       const c: Ctx = await setupAccounting();
       const r: any = await ethers.getContractAt(OVR_ABI, c.routerAddr);
       const routerFull = await ethers.getContractAt("StakingRouter", c.routerAddr);
@@ -434,10 +449,23 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       await c.router.connect(c.gov).setMaxDeltaBps(100);
 
       await c.addEth(c.vmAddr, E("1")); // EL receipt 1 + CL gain 3 = net gain 4
-      await r.connect(c.gov).setGainOverride(c.moduleId, E("3"), 86400); // covers CL only
+      await r.connect(c.gov).setGainOverride(c.moduleId, E("2.9"), 86400); // below the CL gain
       await expect(c.report(2, E("67"), E("1"))).to.be.revertedWithCustomError(routerFull, "BeaconReportSanityFailed");
 
-      await r.connect(c.gov).setGainOverride(c.moduleId, E("4"), 86400);
+      const snap = await network.provider.send("evm_snapshot", []);
+      await r.connect(c.gov).setGainOverride(c.moduleId, E("3"), 86400); // covers CL only: books 3, defers 1
+      const before3 = await c.pooled();
+      const ts3 = await c.nextTs();
+      await network.provider.send("evm_setNextBlockTimestamp", [ts3]);
+      await expect(c.vm.connect(c.oracle).reportBeacon(2, E("67"), E("1"), ts3))
+        .to.emit(routerFull, "GainOverrideConsumed")
+        .withArgs(c.moduleId, E("3"));
+      expect(await c.pooled()).to.eq(before3 + E("3"));
+      const vmFull = await ethers.getContractAt("ValidatorModule", c.vmAddr);
+      expect(await vmFull.uncreditedEther()).to.eq(E("1"));
+      await network.provider.send("evm_revert", [snap]);
+
+      await r.connect(c.gov).setGainOverride(c.moduleId, E("4"), 86400); // CL + EL: books 4
       const before = await c.pooled();
       const ts = await c.nextTs();
       await network.provider.send("evm_setNextBlockTimestamp", [ts]);
