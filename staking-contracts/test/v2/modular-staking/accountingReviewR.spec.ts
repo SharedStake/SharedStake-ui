@@ -271,4 +271,135 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
     await q.connect(c.gov).setPauseFlags(0n);
     expect(await q.pauseFlags()).to.eq(0n);
   });
+  describe("pins from the 12-01 fix-diff review (gaps with no mutant)", () => {
+    const OVR_ABI = [
+      "function lossOverride(bytes32) view returns (uint256 maxLoss, uint256 expiry)",
+      "function setLossOverride(bytes32,uint256,uint256)",
+      "event LossOverrideConsumed(bytes32 indexed moduleId, uint256 amount)",
+    ];
+
+    it("a live override is left untouched when receipts cover the excess (EL-only gain is capped and carried)", async () => {
+      const c: Ctx = await setupAccounting();
+      const r: any = await ethers.getContractAt(OVR_ABI, c.routerAddr);
+      await c.submit(c.a, E("64"));
+      await c.deposit32(2);
+      await c.report(2, E("64"), 0n);
+      await c.router.connect(c.gov).setMaxDeltaBps(100); // cap = 0.64 ETH on a 64 ETH baseline
+      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
+      await r.connect(c.gov).setLossOverride(c.moduleId, E("100"), now + 86400);
+
+      await c.addEth(c.vmAddr, E("2"));
+      const before = await c.pooled();
+      await c.report(2, E("64"), E("2"));
+      expect(await c.pooled()).to.eq(before + E("0.64")); // capped, rest carried
+      const [maxLoss] = await r.lossOverride(c.moduleId);
+      expect(maxLoss).to.eq(E("100")); // not consumed
+      await c.assertI1();
+    });
+
+    it("an override must cover the whole net gain (CL + EL), and repeating cumulative receipts credits nothing", async () => {
+      const c: Ctx = await setupAccounting();
+      const r: any = await ethers.getContractAt(OVR_ABI, c.routerAddr);
+      const routerFull = await ethers.getContractAt("StakingRouter", c.routerAddr);
+      await c.submit(c.a, E("64"));
+      await c.deposit32(2);
+      await c.report(2, E("64"), 0n);
+      await c.router.connect(c.gov).setMaxDeltaBps(100);
+
+      await c.addEth(c.vmAddr, E("1")); // EL receipt 1 + CL gain 3 = net gain 4
+      let now = (await ethers.provider.getBlock("latest"))!.timestamp;
+      await r.connect(c.gov).setLossOverride(c.moduleId, E("3"), now + 86400); // covers CL only
+      await expect(c.report(2, E("67"), E("1"))).to.be.revertedWithCustomError(routerFull, "BeaconReportSanityFailed");
+
+      now = (await ethers.provider.getBlock("latest"))!.timestamp;
+      await r.connect(c.gov).setLossOverride(c.moduleId, E("4"), now + 86400);
+      const before = await c.pooled();
+      const ts = await c.nextTs();
+      await network.provider.send("evm_setNextBlockTimestamp", [ts]);
+      await expect(c.vm.connect(c.oracle).reportBeacon(2, E("67"), E("1"), ts))
+        .to.emit(routerFull, "LossOverrideConsumed")
+        .withArgs(c.moduleId, E("4"));
+      expect(await c.pooled()).to.eq(before + E("4"));
+
+      await c.report(2, E("67"), E("1")); // same cumulative receipts again
+      expect(await c.pooled()).to.eq(before + E("4"));
+      await c.assertI1();
+    });
+
+    it("a gain between request and finalize does not raise the payout above the request-time cap", async () => {
+      const c: Ctx = await setupAccounting();
+      const base = c.seedPooled;
+      await c.submit(c.a, E("50"));
+      await c.submit(c.b, E("50") - base);
+      await c.deposit32(1);
+      await c.report(1, E("32"), 0n);
+      const ids = await c.queue.connect(c.a).requestWithdrawals.staticCall([E("50")], c.a.address);
+      await c.queue.connect(c.a).requestWithdrawals([E("50")], c.a.address);
+      await c.report(1, E("33"), 0n); // +1 ETH CL gain (within the 10% cap), pooled 101
+      expect(await c.pooled()).to.eq(E("101"));
+      await c.vm.connect(c.stranger).fundWithdrawals(ethers.MaxUint256);
+      await c.queue.connect(c.gov).finalize(ids[0]);
+      const before = await ethers.provider.getBalance(c.recipient.address);
+      await c.queue.connect(c.a).claimWithdrawal(ids[0], c.recipient.address);
+      expect((await ethers.provider.getBalance(c.recipient.address)) - before).to.eq(E("50")); // not 50.5
+      await c.assertI1();
+    });
+
+    it("after the full deploy no StakingCore, module or named account holds StToken MINTER", async () => {
+      const c: Ctx = await setupAccounting();
+      const {deployments: d, getNamedAccounts} = await import("hardhat");
+      const st = await ethers.getContractAt("StToken", (await d.get("StToken")).address);
+      const MINTER = await st.MINTER();
+      const others = [(await d.get("StakingCore")).address, c.vmAddr, ...Object.values(await getNamedAccounts())];
+      for (const a of others) expect(await st.hasRole(MINTER, a), a).to.eq(false);
+      expect(await st.hasRole(MINTER, c.routerAddr)).to.eq(true);
+    });
+
+    it("credit follows the oracle's smaller cumulative figure, never the module's larger receipts", async () => {
+      const c: Ctx = await setupAccounting();
+      await c.submit(c.a, E("64"));
+      await c.deposit32(2);
+      await c.report(2, E("64"), 0n);
+      await c.addEth(c.vmAddr, E("2")); // module really received 2 (absorbed at the next report)
+      const p0 = await c.pooled();
+      await c.report(2, E("64"), E("1")); // oracle attests only 1 so far
+      expect(await c.pooled()).to.eq(p0 + E("1"));
+      await c.report(2, E("64"), E("1")); // same cumulative figure: nothing more
+      expect(await c.pooled()).to.eq(p0 + E("1"));
+      await c.report(2, E("64"), E("2")); // oracle catches up: the remainder
+      expect(await c.pooled()).to.eq(p0 + E("2"));
+      await c.assertI1();
+    });
+
+    it("a report at the same reference time is rejected even when sent straight from the module", async () => {
+      const c: Ctx = await setupAccounting();
+      const routerFull = await ethers.getContractAt("StakingRouter", c.routerAddr);
+      await c.submit(c.a, E("32"));
+      await c.deposit32(1);
+      const ts = await c.report(1, E("32"), 0n);
+      const p0 = await c.pooled();
+      await expect(c.vm.connect(c.oracle).reportBeacon(1, E("33"), 0n, ts)).to.be.revertedWithCustomError(
+        routerFull,
+        "InvalidReportRefTimestamp",
+      );
+      expect(await c.pooled()).to.eq(p0);
+    });
+
+    it("the queue request pause really blocks requests; GOV clearing restores them", async () => {
+      const c: Ctx = await setupAccounting();
+      const q: any = await ethers.getContractAt(
+        ["function setPauseFlags(uint256)", "function grantRole(bytes32,address)", "function requestWithdrawals(uint256[],address) returns (uint256[])"],
+        c.queueAddr,
+      );
+      const queueFull = await ethers.getContractAt("WithdrawalQueueV2", c.queueAddr);
+      const guardian = c.stranger;
+      await q.connect(c.gov).grantRole(h("GUARDIAN"), guardian.address);
+      await c.submit(c.a, E("10"));
+
+      await q.connect(guardian).setPauseFlags(1n); // PAUSE_REQUESTS
+      await expect(q.connect(c.a).requestWithdrawals([E("1")], c.a.address)).to.be.revertedWithCustomError(queueFull, "Paused");
+      await q.connect(c.gov).setPauseFlags(0n);
+      await q.connect(c.a).requestWithdrawals([E("1")], c.a.address);
+    });
+  });
 });
