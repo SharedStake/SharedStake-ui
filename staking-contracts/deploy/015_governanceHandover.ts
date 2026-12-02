@@ -2,6 +2,7 @@ import {DeployFunction} from "hardhat-deploy/types";
 import Ship from "../utils/ship";
 import {StToken__factory} from "../types";
 import {waitForMined} from "../helpers/moduleDeployment";
+import {envValue, preflightEnv, validateGuardian} from "../helpers/roleHandover";
 
 const ACCESS_CONTROL_ABI = [
   "function DEFAULT_ADMIN_ROLE() view returns (bytes32)",
@@ -48,6 +49,9 @@ const func: DeployFunction = async hre => {
   const {accounts, address} = ship;
   const isLocal = hre.network.tags.hardhat || hre.network.name === "localhost";
 
+  // Preflight: all env must be valid before any transaction on non-local networks.
+  const envAddrs = isLocal ? undefined : preflightEnv();
+
   const timelockDeployment = await hre.deployments.getOrNull("GovernanceTimelock");
   if (!timelockDeployment) {
     if (isLocal) {
@@ -60,6 +64,18 @@ const func: DeployFunction = async hre => {
   const timelock = timelockDeployment.address;
   const govSigner = accounts.multiSig ?? accounts.deployer;
   const gov = govSigner.address;
+
+  // Guardian (pause / queue finalize) and keeper (operational hot roles) must be separate from the timelock.
+  const keeper = envAddrs ? envAddrs.keeper : accounts.bob.address;
+  const guardian = await validateGuardian({
+    guardian: envAddrs ? envAddrs.guardian : accounts.alice.address,
+    deployer: accounts.deployer.address,
+    timelock,
+    keeper,
+    isLocal,
+    getCode: a => hre.ethers.provider.getCode(a),
+  });
+  const sameAddr = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
   console.log(`  Governance handover target timelock: ${timelock}`);
   console.log(`  Current privileged signer: ${gov}`);
@@ -112,6 +128,60 @@ const func: DeployFunction = async hre => {
     }
   }
 
+  // Admin-type and operational roles that the main loop does not cover. These are role-specific
+  // (not DEFAULT_ADMIN) so they are migrated first, while the signer still holds DEFAULT_ADMIN.
+  const roleMoves: {name: string; role: string; to: string}[] = [
+    {name: "WithdrawalQueueV2", role: "ORACLE", to: timelock},
+    {name: "InstitutionalPolicyRegistry", role: "POLICY_ADMIN", to: timelock},
+    {name: "ReferralCodeRegistry", role: "CODE_ADMIN", to: timelock},
+    {name: "ValidatorModule", role: "NODE_OPERATOR", to: keeper},
+    {name: "StakingCore", role: "NODE_OPERATOR", to: keeper},
+    {name: "OperatorRegistry", role: "CALLER", to: ""},
+  ];
+  for (const m of roleMoves) {
+    const d = await hre.deployments.getOrNull(m.name);
+    if (!d) continue;
+    const c = await hre.ethers.getContractAt(
+      [...ACCESS_CONTROL_ABI, `function ${m.role}() view returns (bytes32)`],
+      d.address,
+      govSigner,
+    );
+    const role = await (c as any)[m.role]();
+    if (m.to) await grantRoleIfNeeded(c, role, m.to, `${m.name}.${m.role}`);
+    if (!sameAddr(gov, m.to)) await revokeRoleIfPresent(c, role, gov, `${m.name}.${m.role}`);
+  }
+  // OperatorRegistry.CALLER belongs to ValidatorModule (grantCaller in 020); make sure it holds it.
+  const opReg = await hre.deployments.getOrNull("OperatorRegistry");
+  const valMod = await hre.deployments.getOrNull("ValidatorModule");
+  if (opReg && valMod) {
+    const c = await hre.ethers.getContractAt(
+      [...ACCESS_CONTROL_ABI, "function CALLER() view returns (bytes32)"],
+      opReg.address,
+      govSigner,
+    );
+    await grantRoleIfNeeded(c, await (c as any).CALLER(), valMod.address, "OperatorRegistry.CALLER");
+  }
+
+  // Deployer should not keep single-submitter oracle roles beyond the configured submitter set.
+  if (!isLocal) {
+    const configured = (envValue(["V2_ORACLE_SUBMITTER_ADDRESSES", "ORACLE_SUBMITTER_ADDRESSES"]) ?? "")
+      .split(",")
+      .map(a => a.trim().toLowerCase())
+      .filter(Boolean);
+    if (!configured.includes(accounts.deployer.address.toLowerCase())) {
+      for (const name of ["OracleAdapterValidator", "QuorumOracleAdapter"]) {
+        const d = await hre.deployments.getOrNull(name);
+        if (!d) continue;
+        const c = await hre.ethers.getContractAt(
+          [...ACCESS_CONTROL_ABI, "function SUBMITTER() view returns (bytes32)"],
+          d.address,
+          govSigner,
+        );
+        await revokeRoleIfPresent(c, await (c as any).SUBMITTER(), accounts.deployer.address, `${name}.SUBMITTER`);
+      }
+    }
+  }
+
   for (const deploymentName of GOVERNED_DEPLOYMENTS) {
     const deployment = await hre.deployments.getOrNull(deploymentName);
     if (!deployment) continue;
@@ -121,6 +191,10 @@ const func: DeployFunction = async hre => {
     const signerIsDefaultAdmin = await contract.hasRole(defaultAdminRole, gov);
 
     if (!signerIsDefaultAdmin) {
+      if (await contract.hasRole(defaultAdminRole, timelock)) {
+        console.log(`  ${deploymentName}: already handed over to timelock; skipping (idempotent re-run).`);
+        continue;
+      }
       if (isLocal) {
         console.log(
           `  ${deploymentName}: signer lacks DEFAULT_ADMIN_ROLE; skipping immediate migration on local network.`,
@@ -158,38 +232,22 @@ const func: DeployFunction = async hre => {
 
     if (guardianRole) {
       await grantRoleIfNeeded(contract, guardianRole, timelock, "GUARDIAN");
+      await grantRoleIfNeeded(contract, guardianRole, guardian, "GUARDIAN (guardian multisig)");
       if (gov.toLowerCase() !== timelock.toLowerCase()) {
         await revokeRoleIfPresent(contract, guardianRole, gov, "GUARDIAN");
       }
     }
 
+    if (deploymentName === "DebtPool") {
+      const adminRole = await (
+        await hre.ethers.getContractAt(["function ADMIN() view returns (bytes32)"], deployment.address)
+      ).ADMIN();
+      await grantRoleIfNeeded(contract, adminRole, timelock, "DebtPool.ADMIN");
+      if (!sameAddr(gov, timelock)) await revokeRoleIfPresent(contract, adminRole, gov, "DebtPool.ADMIN");
+    }
+
     if (gov.toLowerCase() !== timelock.toLowerCase()) {
       await revokeRoleIfPresent(contract, defaultAdminRole, gov, "DEFAULT_ADMIN_ROLE");
-    }
-  }
-
-  // DebtPool has a separate ADMIN role (for createDistribution) that the main loop doesn't cover.
-  // Migrate it explicitly so the deployer doesn't retain distribution rights post-handover.
-  const debtPoolDeployment = await hre.deployments.getOrNull("DebtPool");
-  if (debtPoolDeployment) {
-    const debtPool = await hre.ethers.getContractAt(
-      [...ACCESS_CONTROL_ABI, "function ADMIN() view returns (bytes32)"],
-      debtPoolDeployment.address,
-      govSigner,
-    );
-    try {
-      const adminRole = await debtPool.ADMIN();
-      const defaultAdminRole = await debtPool.DEFAULT_ADMIN_ROLE();
-      const timelockIsAdmin = await debtPool.hasRole(defaultAdminRole, timelock);
-      if (timelockIsAdmin) {
-        await grantRoleIfNeeded(debtPool, adminRole, timelock, "DebtPool.ADMIN");
-        if (gov.toLowerCase() !== timelock.toLowerCase()) {
-          await revokeRoleIfPresent(debtPool, adminRole, gov, "DebtPool.ADMIN");
-        }
-        console.log("  DebtPool ADMIN role migrated to timelock.");
-      }
-    } catch {
-      console.log("  DebtPool ADMIN role not migrated (role unavailable or no access).");
     }
   }
 

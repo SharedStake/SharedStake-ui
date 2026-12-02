@@ -1,6 +1,12 @@
 import {DeployFunction} from "hardhat-deploy/types";
 import Ship from "../utils/ship";
-import {DebtPool__factory, FeeController__factory, StToken__factory, WstToken__factory} from "../types";
+import {
+  DebtPool__factory,
+  FeeController__factory,
+  StakingRouter__factory,
+  StToken__factory,
+  WstToken__factory,
+} from "../types";
 import {resolveGovernanceAddress} from "../helpers/governance";
 
 /**
@@ -14,8 +20,8 @@ const func: DeployFunction = async hre => {
   const gov = await resolveGovernanceAddress(hre, ship);
   const admin = gov; // Same as gov initially; GOV role gates createDistribution
 
-  const feeControllerDeployment = await ship.get(FeeController__factory);
-  const feeControllerAddress = feeControllerDeployment.address;
+  // StakingRouter is the caller of receiveStETHAndUnwrap, so it holds FEE_CONTROLLER.
+  const stakingRouterDeployment = await ship.get(StakingRouter__factory);
 
   const stTokenDeployment = await ship.get(StToken__factory);
   const stTokenAddress = stTokenDeployment.address;
@@ -25,7 +31,7 @@ const func: DeployFunction = async hre => {
 
   const {contract: debtPool} = await deploy(DebtPool__factory, {
     from: accounts.deployer,
-    args: [stTokenAddress, wstTokenAddress, gov, admin, feeControllerAddress],
+    args: [stTokenAddress, wstTokenAddress, gov, admin, stakingRouterDeployment.address],
     log: true,
   });
 
@@ -54,4 +60,4 @@ const func: DeployFunction = async hre => {
 
 export default func;
 func.tags = ["modular-staking", "debtPool"];
-func.dependencies = ["feeController", "stToken", "wstToken", "referralRegistry"];
+func.dependencies = ["feeController", "stToken", "wstToken", "referralRegistry", "staking-router"];

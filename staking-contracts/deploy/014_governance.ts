@@ -109,7 +109,7 @@ const func: DeployFunction = async hre => {
   const PROPOSER_ROLE = await timelock.connect(accounts.deployer).PROPOSER_ROLE();
   const EXECUTOR_ROLE = await timelock.connect(accounts.deployer).EXECUTOR_ROLE();
   const CANCELLER_ROLE = await timelock.connect(accounts.deployer).CANCELLER_ROLE();
-  const DEFAULT_ADMIN_ROLE = await timelock.connect(accounts.deployer).DEFAULT_ADMIN_ROLE();
+  const TIMELOCK_ADMIN_ROLE = await timelock.connect(accounts.deployer).TIMELOCK_ADMIN_ROLE();
 
   console.log("  Granting PROPOSER to Governor...");
   await waitForMined(timelock.connect(accounts.deployer).grantRole(PROPOSER_ROLE, governor.target));
@@ -123,8 +123,17 @@ const func: DeployFunction = async hre => {
   console.log(`  Granting CANCELLER to governance signer (${gov})...`);
   await waitForMined(timelock.connect(accounts.deployer).grantRole(CANCELLER_ROLE, gov));
 
-  console.log("  Revoking deployer DEFAULT_ADMIN_ROLE on Timelock...");
-  await waitForMined(timelock.connect(accounts.deployer).renounceRole(DEFAULT_ADMIN_ROLE, accounts.deployer.address));
+  // OZ 4.9 TimelockController: admin role is TIMELOCK_ADMIN_ROLE (DEFAULT_ADMIN_ROLE is not held by anyone).
+  console.log("  Renouncing deployer TIMELOCK_ADMIN_ROLE on Timelock...");
+  await waitForMined(timelock.connect(accounts.deployer).renounceRole(TIMELOCK_ADMIN_ROLE, accounts.deployer.address));
+  const DEFAULT_ADMIN_ROLE = await timelock.DEFAULT_ADMIN_ROLE();
+  if (
+    (await timelock.hasRole(TIMELOCK_ADMIN_ROLE, accounts.deployer.address)) ||
+    (await timelock.hasRole(DEFAULT_ADMIN_ROLE, accounts.deployer.address)) ||
+    !(await timelock.hasRole(TIMELOCK_ADMIN_ROLE, timelock.target as string))
+  ) {
+    throw new Error("Timelock admin renounce check failed: deployer still admin or timelock lost self-admin");
+  }
 
   // ── Transfer VoteEscrowV2.gov to Timelock ──────────────────────────────────
   // Security requirement: penalty rate and collector changes must go through

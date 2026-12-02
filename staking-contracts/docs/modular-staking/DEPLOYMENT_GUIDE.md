@@ -22,7 +22,7 @@ This guide documents the deployment sequence for the SharedStake V2 modular stak
 | 14  | 014_governance.ts                  | GovernanceTimelock          | V2_GOVERNANCE_ADDRESS                                  | N/A                                                                                                               |
 | 15  | 015_governanceHandover.ts          | N/A                         | V2_GOVERNANCE_ADDRESS                                  | Transfers DEFAULT_ADMIN_ROLE and GOV to Timelock for all governed contracts                                       |
 | 16  | 016_referralCodeRegistryWiring.ts  | N/A                         | V2_GOVERNANCE_ADDRESS                                  | Additional role wiring for referral system                                                                        |
-| 17  | 017_referralRegistry.ts            | ReferralRegistry            | V2_GOVERNANCE_ADDRESS                                  | Grants ROUTER to StakingCore/StakingRouter, FEE_CTRL to FeeController, sets registry on StakingCore/StakingRouter |
+| 17  | 017_referralRegistry.ts            | ReferralRegistry            | V2_GOVERNANCE_ADDRESS                                  | Grants ROUTER to StakingCore/StakingRouter, FEE_CTRL to StakingRouter, sets registry on StakingCore/StakingRouter |
 | 18  | 018_debtPool.ts                    | DebtPool                    | V2_GOVERNANCE_ADDRESS                                  | Updates FeeController.setRecipients() to include DebtPool address                                                 |
 | 19  | 019_institutionalPolicyRegistry.ts | InstitutionalPolicyRegistry | V2_GOVERNANCE_ADDRESS                                  | Optional module policy gates                                                                                      |
 | 20  | 020_operatorRegistry.ts            | OperatorRegistry            | V2_GOVERNANCE_ADDRESS, V2_SGT_ADDRESS                  | Sets default bond config, optional NFT credit, grants CALLER to ValidatorModule                                   |
@@ -32,13 +32,21 @@ This guide documents the deployment sequence for the SharedStake V2 modular stak
 
 - `V2_GOVERNANCE_ADDRESS`: Governance multisig address (required for non-local networks)
 - `V2_OPERATOR_ADDRESS`: Operator address (optional, defaults to governance on local)
-- `V2_NODE_OPERATOR_ADDRESS`: Node operator address (optional, defaults to governance)
+- `V2_NODE_OPERATOR_ADDRESS`: Keeper EOA address (required on non-local networks at handover; holds the automated keeper roles)
 - `V2_ORACLE_SUBMITTERS`: Comma-separated list of oracle submitter addresses (required for non-local networks)
 - `V2_SGT_ADDRESS`: SGT token address for OperatorRegistry on non-local networks
 - `V2_OPERATOR_ETH_BOND_PER_SLOT`, `V2_OPERATOR_SGT_BOND_PER_SLOT`, `V2_OPERATOR_MAX_SLOTS`: optional OperatorRegistry bond tier overrides
 - `V2_OPERATOR_NFT_ADDRESS` or `NFT_CONTRACT_ADDRESS`: optional ERC-721 contract for operator NFT bond credit
 - `V2_OPERATOR_NFT_SGT_CREDIT`: optional SGT-denominated credit per locked NFT
 - `V2_WRAPPER_SEED_AMOUNT`: optional stToken seed for `StTokenERC4626Wrapper`, default `0.001` on non-local networks. Set to `0` only for an intentionally unseeded wrapper deployment.
+
+Role placement after handover (015):
+
+- Guardian multisig (`GUARDIAN_MULTISIG` or `V2_GUARDIAN_ADDRESS`, required on non-local networks): holds GUARDIAN (pause, queue finalize) on StakingRouter, ValidatorModule, WithdrawalQueueV2 and the other contracts with a GUARDIAN role, next to the timelock. It must be a contract wallet distinct from the deployer, the timelock and the keeper; 015 rejects zero, those addresses, and an address without code.
+- Keeper EOA (`V2_NODE_OPERATOR_ADDRESS` or `NODE_OPERATOR_ADDRESS`, required on non-local networks): holds NODE_OPERATOR on ValidatorModule and StakingCore (automated keeper roles). ValidatorModule holds OperatorRegistry.CALLER.
+- Timelock: holds DEFAULT_ADMIN, GOV, ADMIN-type roles (DebtPool ADMIN, WithdrawalQueueV2 ORACLE, POLICY_ADMIN, CODE_ADMIN). Admin changes now sit behind the timelock delay; the deployer renounces TIMELOCK_ADMIN_ROLE in 014 and keeps no privileged role.
+- 015 checks all env before any transaction and is safe to re-run after a partial handover (grants skip if held, revokes skip if absent).
+- On hardhat, named accounts `alice` (guardian) and `bob` (keeper) are used.
 
 ## Deployment Commands
 

@@ -30,7 +30,7 @@ import * as os from "node:os";
 const QUEUE_ABI = [
   "function nextRequestId() view returns (uint256)",
   "function lastFinalizedRequestId() view returns (uint256)",
-  "function getRequest(uint256) view returns (tuple(address owner, uint256 stShares, uint256 ethAmount, bool finalized, bool claimed))",
+  "function getRequest(uint256) view returns (tuple(address owner, uint256 stShares, uint256 ethAmount, uint256 requestedAt, bool finalized, bool claimed))",
   "function finalize(uint256 lastRequestId) payable",
   "function GUARDIAN() view returns (bytes32)",
   "function hasRole(bytes32 role, address account) view returns (bool)",
