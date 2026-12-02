@@ -15,7 +15,31 @@ export const GOVERNED_DEPLOYMENTS = [
   "ReferralCodeRegistry",
   "DebtPool",
   "OperatorRegistry",
+  "OldVeth2WithdrawalQueue",
 ];
+
+/** Operational roles 015 hands to the keeper; the 015 post-condition and verify-deployment both check them. */
+export const KEEPER_ROLES: [string, string][] = [
+  ["WithdrawalQueueV2", "FINALIZER"],
+  ["OldVeth2WithdrawalQueue", "FINALIZER"],
+  ["ValidatorModule", "NODE_OPERATOR"],
+  ["StakingCore", "NODE_OPERATOR"],
+];
+
+/** "<Contract>: keeper lacks <ROLE>" for each deployed contract in KEEPER_ROLES where the keeper lacks the role. */
+export async function keeperRoleGaps(
+  hre: {deployments: {getOrNull(name: string): Promise<{abi: any[]; address: string} | null | undefined>}; ethers: any},
+  keeper: string,
+): Promise<string[]> {
+  const out: string[] = [];
+  for (const [name, role] of KEEPER_ROLES) {
+    const d = await hre.deployments.getOrNull(name);
+    if (!d || !d.abi.some(f => f.type === "function" && f.name === role && f.inputs?.length === 0)) continue;
+    const c = await hre.ethers.getContractAt(d.abi, d.address);
+    if (!(await c.hasRole(await c[role](), keeper))) out.push(`${name}: keeper lacks ${role}`);
+  }
+  return out;
+}
 
 type Env = Record<string, string | undefined>;
 

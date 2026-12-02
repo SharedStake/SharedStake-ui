@@ -1,6 +1,6 @@
 import hre from "hardhat";
 import type {HardhatRuntimeEnvironment} from "hardhat/types";
-import {GOVERNED_DEPLOYMENTS, resolveHandoverParties} from "../helpers/roleHandover";
+import {GOVERNED_DEPLOYMENTS, keeperRoleGaps, resolveHandoverParties} from "../helpers/roleHandover";
 import {isEthOnlyLaunch} from "../helpers/moduleDeployment";
 
 /**
@@ -81,6 +81,7 @@ export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = 
   let governedAdminChecked = 0;
   let guardianChecked = 0;
   let guardian: string | undefined;
+  let keeper: string | undefined;
   const isLocalNetwork = hreInstance.network.tags?.hardhat || hreInstance.network.name === "localhost";
 
   // Helper to check if address is EOA
@@ -169,7 +170,7 @@ export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = 
   const timelock = await deploymentsManager.getOrNull("GovernanceTimelock");
   if (timelock) {
     try {
-      ({guardian} = await resolveHandoverParties({
+      ({guardian, keeper} = await resolveHandoverParties({
         namedGuardian: named.alice, namedKeeper: named.bob, deployer: named.deployer,
         signer: named.multiSig ?? named.deployer, timelock: timelock.address,
         isLocal: !!isLocalNetwork, getCode: a => ethersClient.provider.getCode(a),
@@ -237,6 +238,15 @@ export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = 
       }
     } catch (error) {
       configFailures.push(`${name}: governance grant check failed: ${error}`);
+    }
+  }
+
+  // The keeper must hold the operational roles 015 hands it (FINALIZER, NODE_OPERATOR); an EOA keeper is expected.
+  if (keeper) {
+    try {
+      configFailures.push(...(await keeperRoleGaps(hreInstance as any, keeper)));
+    } catch (error) {
+      configFailures.push(`keeper roles: check failed: ${error}`);
     }
   }
 

@@ -3,7 +3,15 @@ import {keccak256, toUtf8Bytes} from "ethers";
 import Ship from "../utils/ship";
 import {StToken__factory} from "../types";
 import {waitForMined} from "../helpers/moduleDeployment";
-import {GOVERNED_DEPLOYMENTS, envValue, leftoverRoles, preflightEnv, resolveHandoverParties} from "../helpers/roleHandover";
+import {
+  GOVERNED_DEPLOYMENTS,
+  KEEPER_ROLES,
+  envValue,
+  keeperRoleGaps,
+  leftoverRoles,
+  preflightEnv,
+  resolveHandoverParties,
+} from "../helpers/roleHandover";
 
 const ACCESS_CONTROL_ABI = [
   "function DEFAULT_ADMIN_ROLE() view returns (bytes32)",
@@ -126,11 +134,9 @@ const func: DeployFunction = async hre => {
   // (not DEFAULT_ADMIN) so they are migrated first, while the signer still holds DEFAULT_ADMIN.
   const roleMoves: {name: string; role: string; to: string}[] = [
     {name: "WithdrawalQueueV2", role: "ORACLE", to: timelock},
-    {name: "WithdrawalQueueV2", role: "FINALIZER", to: keeper},
     {name: "InstitutionalPolicyRegistry", role: "POLICY_ADMIN", to: timelock},
     {name: "ReferralCodeRegistry", role: "CODE_ADMIN", to: timelock},
-    {name: "ValidatorModule", role: "NODE_OPERATOR", to: keeper},
-    {name: "StakingCore", role: "NODE_OPERATOR", to: keeper},
+    ...KEEPER_ROLES.map(([name, role]) => ({name, role, to: keeper})),
     {name: "OperatorRegistry", role: "CALLER", to: ""},
   ];
   for (const m of roleMoves) {
@@ -298,6 +304,9 @@ const func: DeployFunction = async hre => {
       problems.push("timelock lacks DEFAULT_ADMIN on StToken");
   }
   if (!(await timelockContract.hasRole(CANCELLER, guardian))) problems.push("guardian lacks timelock CANCELLER");
+  for (const gap of await keeperRoleGaps(hre as any, keeper)) {
+    if (!skippedLocal.has(gap.split(":")[0])) problems.push(gap);
+  }
   if (problems.length) throw new Error(`Governance handover post-condition failed:\n  ${problems.join("\n  ")}`);
   console.log(
     "  Post-condition verified: signer/deployer hold only allowlisted roles; guardian and timelock in place.",
