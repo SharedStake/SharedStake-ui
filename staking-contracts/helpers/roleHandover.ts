@@ -15,6 +15,7 @@ export const GOVERNED_DEPLOYMENTS = [
   "ReferralCodeRegistry",
   "DebtPool",
   "OperatorRegistry",
+  "OldVeth2WithdrawalQueue",
 ];
 
 type Env = Record<string, string | undefined>;
