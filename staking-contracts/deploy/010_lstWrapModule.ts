@@ -5,6 +5,7 @@ import type {LSTWrapModule} from "../types";
 import {parseEther} from "ethers";
 import {
   assertGovernanceSigner,
+  isEthOnlyLaunch,
   getGovernanceSigner,
   pauseModuleAfterRegistrationIfRequested,
   readPauseAfterRegistration,
@@ -56,9 +57,7 @@ function chainlinkFeedAddressFor(networkName: string): string | undefined {
 }
 
 /** V2_ETH_ONLY=true: the launch accepts ETH only. Mainnet/holesky otherwise default to deploying the stETH module. */
-export function isEthOnlyLaunch(): boolean {
-  return ["1", "true", "yes"].includes((process.env.V2_ETH_ONLY ?? "").trim().toLowerCase());
-}
+export {isEthOnlyLaunch};
 
 const func: DeployFunction = async hre => {
   const ship = await Ship.init(hre);

@@ -76,7 +76,7 @@ export function readMintCapWei(
   return 0n;
 }
 
-function readFirstBooleanEnv(keys: string[]): boolean | undefined {
+export function readFirstBooleanEnv(keys: string[]): boolean | undefined {
   for (const key of keys) {
     const raw = process.env[key]?.trim().toLowerCase();
     if (!raw) continue;
@@ -92,6 +92,11 @@ function readFirstBooleanEnv(keys: string[]): boolean | undefined {
  * Non-local deployments default to dark-launch mode; local/hardhat deployments
  * default to enabled so local integration tests keep working.
  */
+/** V2_ETH_ONLY: the launch accepts ETH only (no LST modules). Strict: an unrecognised value throws instead of failing open. */
+export function isEthOnlyLaunch(): boolean {
+  return readFirstBooleanEnv(["V2_ETH_ONLY"]) === true;
+}
+
 export function readPauseAfterRegistration(hre: HardhatRuntimeEnvironment, envKeys: string[], label: string): boolean {
   const configured = readFirstBooleanEnv(envKeys);
   if (configured !== undefined) return configured;
@@ -218,18 +223,18 @@ export async function registerOrUpdateModule(
     await waitForMined(router.connect(govSigner).registerModule(moduleId, moduleAddr, mintCapWei));
   }
 
-  if (opts.setDefault) {
-    const currentDefault: string = await router.defaultModuleId();
-    if (currentDefault !== moduleId) {
-      console.log(`  [${name}] Setting as default module...`);
-      await waitForMined(router.connect(govSigner).setDefaultModule(moduleId));
-    } else {
-      console.log(`  [${name}] Already set as default module`);
-    }
-  }
-
   let seedError: unknown;
   try {
+    // Everything after registration sits inside this try, so a requested pause runs even if a later step fails.
+    if (opts.setDefault) {
+      const currentDefault: string = await router.defaultModuleId();
+      if (currentDefault !== moduleId) {
+        console.log(`  [${name}] Setting as default module...`);
+        await waitForMined(router.connect(govSigner).setDefaultModule(moduleId));
+      } else {
+        console.log(`  [${name}] Already set as default module`);
+      }
+    }
     // Bootstrap the share supply before any pause so the first mint cannot be front-run.
     if (opts.seed) await seedRouter(router, moduleId, opts.seed, name);
   } catch (err) {
@@ -246,7 +251,7 @@ export async function registerOrUpdateModule(
         );
       } catch (pauseErr) {
         if (!seedError) throw pauseErr;
-        console.error(`  [${name}] Failed to pause module after seed failure:`, pauseErr);
+        console.error(`  [${name}] Failed to pause module after a failed post-registration step:`, pauseErr);
       }
     }
   }
