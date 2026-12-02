@@ -161,10 +161,12 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         bool gain;
     }
 
-    /// @notice Single-use per-module cap override: `gain == true` (GOV-set via `setGainOverride`)
-    ///         allows one over-cap CL-only gain; `gain == false` (GUARDIAN-set via `setLossOverride`)
-    ///         allows one over-cap net loss.
+    /// @notice Single-use per-module GUARDIAN override (`setLossOverride`): allows one over-cap net loss.
     mapping(bytes32 => LossOverride) public lossOverride;
+
+    /// @notice Single-use per-module GOV gain override (`setGainOverride`); kept apart from `lossOverride`
+    ///         so GUARDIAN and GOV overrides cannot overwrite or clear each other.
+    mapping(bytes32 => LossOverride) public gainOverride;
 
     /// @dev Registered validator-type module ids (for `minValidatorReportRefTime`).
     bytes32[] private _validatorModuleIds;
@@ -472,12 +474,12 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
                 if (gain > cap) {
                     uint256 excess = gain - cap;
                     if (excess > creditable) {
-                        LossOverride storage o = lossOverride[moduleId];
-                        if (!o.gain || o.expiry < block.timestamp || o.maxLoss < gain) {
+                        LossOverride storage o = gainOverride[moduleId];
+                        if (o.expiry < block.timestamp || o.maxLoss < gain) {
                             if (prior == 0) revert BeaconBaselineNotInitialized(moduleId, newTarget);
                             revert BeaconReportSanityFailed(moduleId, (gain * 10000) / prior, maxDeltaBps);
                         }
-                        delete lossOverride[moduleId];
+                        delete gainOverride[moduleId];
                         emit LossOverrideConsumed(moduleId, gain);
                     } else if (prior != 0) {
                         credited = creditable - excess;
@@ -499,12 +501,12 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
             uint256 lossCap = (prior * maxLossBps) / 10000;
             if (netLoss > lossCap) {
                 LossOverride storage o = lossOverride[moduleId];
-                if (o.gain || o.expiry < block.timestamp || o.maxLoss < netLoss) {
+                if (o.expiry < block.timestamp || o.maxLoss < netLoss) {
                     revert NetLossExceedsCap(moduleId, netLoss, lossCap);
                 }
                 emit LossOverrideConsumed(moduleId, netLoss);
             }
-            if (!lossOverride[moduleId].gain) delete lossOverride[moduleId];
+            delete lossOverride[moduleId];
             _applyPoolLoss(moduleId, currentPooled, netLoss);
             delta = _signedDelta(netLoss, true);
         }
@@ -1175,9 +1177,9 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     /// @notice Allow one gain above `maxDeltaBps` whose excess is not covered by creditable EL
     ///         receipts (or a zero-baseline recovery), with the full gain at most `maxGain`, on
     ///         `moduleId` until `expiry`.
-    /// @dev GOV only. Expiry is at most 3 days ahead. Replaces any existing override on `moduleId`.
-    ///      Gain-only: does not authorise over-cap losses. Single-use and cleared on consumption only;
-    ///      a loss report does not clear it, and GUARDIAN cannot overwrite it while live.
+    /// @dev GOV only. Expiry is at most 3 days ahead. Replaces any existing gain override on `moduleId`.
+    ///      Gain-only: does not authorise over-cap losses. Single-use; cleared on consumption only. Stored apart from the
+    ///      GUARDIAN loss override, so neither role can overwrite or clear the other's.
     function setGainOverride(bytes32 moduleId, uint256 maxGain, uint256 expiry) external onlyRole(GOV) {
         _setOverride(moduleId, maxGain, expiry, true);
         emit GainOverrideSet(moduleId, maxGain, expiry);
@@ -1186,11 +1188,9 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     function _setOverride(bytes32 moduleId, uint256 maxDelta, uint256 expiry, bool gain) internal {
         _requireModuleRegistered(moduleId);
         if (expiry > block.timestamp + 3 days) revert Errors.InvalidAmount();
-        // GUARDIAN cannot overwrite a live GOV gain override.
-        if (!gain && lossOverride[moduleId].gain && lossOverride[moduleId].expiry >= block.timestamp) {
-            revert Errors.InvalidAmount();
-        }
-        lossOverride[moduleId] = LossOverride({maxLoss: maxDelta, expiry: expiry, gain: gain});
+        LossOverride memory o = LossOverride({maxLoss: maxDelta, expiry: expiry, gain: gain});
+        if (gain) gainOverride[moduleId] = o;
+        else lossOverride[moduleId] = o;
     }
 
     /// @notice Set a global cap on totalPooledEther. 0 = unlimited.
@@ -1258,6 +1258,6 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     }
 
     // ── Storage gap ─────────────────────────────────────────────────────────────
-    // 46 - 4 new slots (maxLossBps, moduleReportRefTime, lossOverride, _validatorModuleIds)
-    uint256[42] private __gap;
+    // 46 - 5 new slots (maxLossBps, moduleReportRefTime, lossOverride, gainOverride, _validatorModuleIds)
+    uint256[41] private __gap;
 }
