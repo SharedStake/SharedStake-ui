@@ -1147,8 +1147,9 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     /// @notice Update the per-report sanity bound on beacon-balance gains.
     /// @param bps New maximum gain in basis points (10000 = 100%).
     ///         Hard ceiling at 1000 (10%) on this setting; values above 1000 revert regardless of GOV.
-    ///         A live GOV gain override (`setGainOverride`) lets one CL-only gain above this cap
-    ///         through, bounded by that override's `maxGain`.
+    ///         A live GOV gain override (`setGainOverride`) lets one gain through whose excess over
+    ///         this cap is not covered by creditable EL receipts; its `maxGain` bounds the full gain
+    ///         (CL + credited).
     function setMaxDeltaBps(uint256 bps) external onlyRole(GOV) {
         if (bps > 1000) revert Errors.InvalidAmount();
         maxDeltaBps = bps;
@@ -1171,8 +1172,9 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         emit LossOverrideSet(moduleId, maxLoss, expiry);
     }
 
-    /// @notice Allow one CL-only gain (or zero-baseline recovery) above `maxDeltaBps` of at most
-    ///         `maxGain` on `moduleId` until `expiry`.
+    /// @notice Allow one gain above `maxDeltaBps` whose excess is not covered by creditable EL
+    ///         receipts (or a zero-baseline recovery), with the full gain at most `maxGain`, on
+    ///         `moduleId` until `expiry`.
     /// @dev GOV only. Expiry is at most 3 days ahead. Replaces any existing override on `moduleId`.
     ///      Gain-only: does not authorise over-cap losses. Single-use and cleared on consumption or
     ///      any accepted loss report.
