@@ -64,6 +64,17 @@ describe("fees after a loss", function () {
     expectFee(await feeOf(() => c.report(2, E("65"), 0n)), (E("1") * FEE_BPS) / 10000n);
   });
 
+  it("losses in a row add up and are all made good before any fee", async () => {
+    await c.submit(c.a, E("64"));
+    await c.deposit32(2);
+    await c.report(2, E("64"), 0n);
+    await c.report(2, E("63"), 0n);
+    await c.report(2, E("61"), 0n);
+    expect(await unrecovered(c.moduleId)).to.eq(E("3"));
+    expect(await feeOf(() => c.report(2, E("64"), 0n))).to.eq(0n);
+    expectFee(await feeOf(() => c.report(2, E("65"), 0n)), (E("1") * FEE_BPS) / 10000n);
+  });
+
   it("a written-off deposit that reappears (GOV gain override) is returned with no fee", async () => {
     await c.submit(c.a, E("64"));
     await c.deposit32(2);

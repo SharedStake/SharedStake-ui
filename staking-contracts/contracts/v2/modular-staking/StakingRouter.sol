@@ -440,6 +440,7 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     ///      CL recovery when shares exist.
     ///      Fees: an accepted loss adds to `moduleUnrecoveredLoss`; a later booked gain pays that down
     ///      first and only the remainder is passed to fee minting (fees only above the previous high).
+    ///      Beacon reports are the only path that mints fees; LST module growth is fee-free.
     function reportModuleBeaconBalance(
         bytes32 moduleId,
         uint256 newTarget,
