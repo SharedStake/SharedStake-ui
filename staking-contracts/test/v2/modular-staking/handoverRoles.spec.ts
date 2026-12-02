@@ -78,7 +78,7 @@ describe("post-handover role state (full local deploy fixture)", function () {
       console.log(`    ${label} ${who} still holds: ${left.length ? left.join(", ") : "none"}`);
     }
   });
-  it("015's leftover scan sees the signer's timelock EXECUTOR/CANCELLER (so its non-local postcondition fails if renounce is skipped)", async () => {
+  it("leftoverRoles detects the signer's timelock EXECUTOR_ROLE and CANCELLER_ROLE on the local fixture", async () => {
     // Locally the fixture keeps these two roles on the gov signer on purpose; off local networks 015 renounces them and
     // its postcondition rejects any leftover that is not allow-listed. This pins the detection half of that guard (N8).
     const named = await getNamedAccounts();
