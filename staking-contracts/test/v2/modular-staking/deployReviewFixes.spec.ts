@@ -93,6 +93,55 @@ describe("deploy review fixes (D-01 .. D-04)", function () {
     }
   });
 
+  it("018 waits for the setRecipients transaction to be mined before asserting the wiring", async () => {
+    // Deploy DebtPool and its dependencies without handing off FeeController's GOV role.
+    await deployments.fixture(["debtPool"]);
+    const ship = await Ship.init(hre);
+    const govSigner = ship.accounts.multiSig ?? ship.accounts.deployer;
+    const feeController = await ship.connect(FeeController__factory);
+    const {address: debtPool} = await deployments.get("DebtPool");
+    const [treasury, operator] = await feeController.getRecipients();
+    const referralRegistry = await feeController.referralRegistry();
+    await (await feeController.connect(govSigner).setRecipients(treasury, operator, referralRegistry, ZeroAddress)).wait();
+    const wiringCall = feeController.interface.encodeFunctionData("setRecipients", [
+      treasury, operator, referralRegistry, debtPool,
+    ]);
+
+    const provider = hre.network.provider;
+    await provider.send("evm_setAutomine", [false]);
+    const deployment = deploy018(hre);
+    let settled = false;
+    const markSettled = () => {
+      settled = true;
+    };
+    void deployment.then(markSettled, markSettled);
+    try {
+      let pending = false;
+      const deadline = Date.now() + 10_000;
+      while (!pending && !settled && Date.now() < deadline) {
+        const block = await provider.send("eth_getBlockByNumber", ["pending", true]);
+        pending = block.transactions.some((tx: {to: string | null; input: string}) =>
+          tx.to?.toLowerCase() === feeController.target.toString().toLowerCase() && tx.input === wiringCall,
+        );
+        await new Promise<void>(resolve => setTimeout(resolve, 10));
+      }
+      expect(pending, "setRecipients transaction was not queued").to.eq(true);
+      expect(await feeController.debtPool()).to.eq(ZeroAddress);
+      if (settled) await deployment; // Surface an early read-back failure before mining.
+      expect(settled, "018 settled before setRecipients was mined").to.eq(false);
+
+      await provider.send("evm_mine", []);
+      await deployment;
+      expect(await feeController.debtPool()).to.eq(debtPool);
+    } finally {
+      await provider.send("evm_setAutomine", [true]);
+      if (!settled) {
+        await provider.send("evm_mine", []); // drain a queued tx so it cannot land in a later test
+        await deployment.catch(() => undefined);
+      }
+    }
+  });
+
   describe("D-01: 014_governance SGT validation on non-local networks", () => {
     beforeEach(async () => {
       await deployments.fixture(["stToken"]);
