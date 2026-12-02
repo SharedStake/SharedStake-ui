@@ -288,6 +288,8 @@ contract ValidatorModule is Initializable, UUPSUpgradeable, AccessControlUpgrade
 
     /// @dev Core deposit logic extracted so subclasses (e.g. DVTModule) can reuse
     ///      it without duplicating reentrancy guards.
+    // Complexity is accepted here: deposit checks are kept inline so the guard order is easy to audit.
+    // solhint-disable-next-line code-complexity
     function _doBeaconDeposit(
         bytes calldata pubkey,
         bytes calldata withdrawal_credentials,

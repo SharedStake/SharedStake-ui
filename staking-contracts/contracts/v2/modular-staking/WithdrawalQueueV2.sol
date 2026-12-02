@@ -201,6 +201,8 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
     /// @notice Finalize pending requests up to and including `lastRequestId`.
     /// @dev Each request pays min(ethCap, value of its escrowed shares) out of fundedEther and the
     ///      escrowed shares are burned. Requests must predate the oldest validator report reference time.
+    // Complexity is accepted here: per-request payout checks are kept in one loop.
+    // solhint-disable-next-line code-complexity
     function finalize(uint256 lastRequestId) external nonReentrant {
         if (!hasRole(FINALIZER, msg.sender) && !hasRole(GUARDIAN, msg.sender)) {
             revert NotFinalizer(msg.sender);

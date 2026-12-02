@@ -24,3 +24,6 @@ test/**/*
 **/v2/interfaces/*
 contracts/v2/lib/xERC4626.sol
 contracts/v2/lib/PaymentSplitter.sol
+
+# Test-only mocks (like test/**); not deployed.
+contracts/v2/test/*
