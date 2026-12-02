@@ -1,6 +1,6 @@
 import {DeployFunction} from "hardhat-deploy/types";
 import Ship from "../utils/ship";
-import {StakingRouter__factory, ValidatorModule__factory, WithdrawalQueueV2__factory} from "../types";
+import {StakingRouter__factory, StToken__factory, ValidatorModule__factory, WithdrawalQueueV2__factory} from "../types";
 import type {ValidatorModule} from "../types";
 import {
   allowlistModuleCodeHash,
@@ -12,7 +12,9 @@ import {
   readPauseAfterRegistration,
   registerOrUpdateModule,
   resolveBeaconDeposit,
-  wireWithdrawalCredentials,
+  assertDerivedWithdrawalCredentials,
+  validateBootstrapSeed,
+  waitForMined,
 } from "../helpers/moduleDeployment";
 import {resolveGovernanceAddress, resolveNodeOperatorAddress} from "../helpers/governance";
 
@@ -48,6 +50,11 @@ const func: DeployFunction = async hre => {
   // Use a deterministic moduleId derived from a human-readable label so off-chain
   // tooling can compute it without needing a deployment artifact.
   const moduleId = hre.ethers.keccak256(hre.ethers.toUtf8Bytes("SOLO_VALIDATOR_1"));
+  const router = await connect(StakingRouter__factory);
+  const stToken = await connect(StToken__factory);
+  const seedEth = process.env.V2_BOOTSTRAP_SEED_ETH?.trim() || "0.01";
+  const seedAmountWei = hre.ethers.parseEther(seedEth);
+  await validateBootstrapSeed(router, moduleId, mintCapWei, {amountWei: seedAmountWei, stToken}, "ValidatorModule");
 
   // Deploy ValidatorModule as UUPS proxy (idempotent)
   const existingVM = await hre.deployments.getOrNull("ValidatorModule");
@@ -80,7 +87,6 @@ const func: DeployFunction = async hre => {
 
   // Register with the router. mintCapEth = 0 means unlimited (MVP); production
   // deployments should set a sane risk budget here.
-  const router = await connect(StakingRouter__factory);
   const moduleType = await validatorModule.moduleType();
   const moduleCodeHash = await validatorModule.implementationCodeHash();
   await allowlistModuleCodeHash(router, moduleType, moduleCodeHash, govSigner, "ValidatorModule");
@@ -92,12 +98,30 @@ const func: DeployFunction = async hre => {
     proxyAddress,
     mintCapWei,
     "ValidatorModule",
-    {setDefault: true, verify: true, pauseAfterRegistration, guardianSigner: govSigner},
+    {setDefault: true, verify: true, pauseAfterRegistration, guardianSigner: govSigner,
+      seed: {signer: accounts.deployer, amountWei: seedAmountWei, stToken}},
   );
 
-  const withdrawalQueueAddress = await address(WithdrawalQueueV2__factory);
-  if (!withdrawalQueueAddress) throw new Error("WithdrawalQueueV2 not deployed");
-  await wireWithdrawalCredentials(validatorModule, govSigner, withdrawalQueueAddress);
+  // Queue wiring: the module funds the queue (allowlisted funder) and the queue reads the router.
+  const queueDeployment = await hre.deployments.getOrNull("WithdrawalQueueV2");
+  if (queueDeployment) {
+    const queue = WithdrawalQueueV2__factory.connect(queueDeployment.address, accounts.deployer);
+    if (!(await queue.isFunder(proxyAddress))) {
+      console.log("  Allowlisting ValidatorModule as WithdrawalQueueV2 funder...");
+      await waitForMined(queue.connect(govSigner).setFunder(proxyAddress, true));
+    }
+    if ((await queue.router()).toLowerCase() !== routerAddress.toLowerCase()) {
+      console.log("  Setting WithdrawalQueueV2 router...");
+      await waitForMined(queue.connect(govSigner).setRouter(routerAddress));
+    }
+    if ((await validatorModule.withdrawalQueue()).toLowerCase() !== queueDeployment.address.toLowerCase()) {
+      console.log("  Setting ValidatorModule withdrawal queue...");
+      await waitForMined(validatorModule.connect(govSigner).setWithdrawalQueue(queueDeployment.address));
+    }
+  }
+
+  // Withdrawal credentials are derived from the module address (no setter); verify only.
+  await assertDerivedWithdrawalCredentials(validatorModule);
 };
 
 export default func;

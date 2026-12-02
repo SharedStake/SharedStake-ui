@@ -19,7 +19,7 @@ describe("QuorumOracleAdapter operational flows", () => {
 
   async function hash(validators: bigint, balance: bigint, ts: bigint): Promise<string> {
     const nonce: bigint = await quorumAdapter.voteNonce();
-    return ethers.keccak256(abi.encode(["uint256", "uint256", "uint256", "uint256"], [nonce, validators, balance, ts]));
+    return ethers.keccak256(abi.encode(["uint256", "uint256", "uint256", "uint256", "uint256"], [nonce, validators, balance, 0n, ts]));
   }
 
   async function latestTs(): Promise<bigint> {
@@ -57,8 +57,8 @@ describe("QuorumOracleAdapter operational flows", () => {
     const aHash = await hash(1n, a, ts);
     const bHash = await hash(1n, b, ts);
 
-    await quorumAdapter.connect(submitter1).submitReport(1, a, ts);
-    await quorumAdapter.connect(submitter2).submitReport(1, b, ts);
+    await quorumAdapter.connect(submitter1).submitReport(1, a, 0, ts);
+    await quorumAdapter.connect(submitter2).submitReport(1, b, 0, ts);
 
     expect(await quorumAdapter.reportVotes(aHash)).to.equal(1n);
     expect(await quorumAdapter.reportVotes(bHash)).to.equal(1n);
@@ -66,7 +66,7 @@ describe("QuorumOracleAdapter operational flows", () => {
     expect(await quorumAdapter.reportFinalized(bHash)).to.equal(false);
     expect(await stakingCore.beaconBalance()).to.equal(BASELINE);
 
-    await quorumAdapter.connect(submitter3).submitReport(1, a, ts);
+    await quorumAdapter.connect(submitter3).submitReport(1, a, 0, ts);
 
     expect(await quorumAdapter.reportFinalized(aHash)).to.equal(true);
     expect(await quorumAdapter.reportFinalized(bHash)).to.equal(false);
@@ -78,13 +78,13 @@ describe("QuorumOracleAdapter operational flows", () => {
     const balance = parseEther("32");
     const reportHash = await hash(1n, balance, ts);
 
-    await quorumAdapter.connect(submitter1).submitReport(1, balance, ts);
+    await quorumAdapter.connect(submitter1).submitReport(1, balance, 0, ts);
     expect(await quorumAdapter.reportVotes(reportHash)).to.equal(1n);
 
     await ethers.provider.send("evm_increaseTime", [7 * 60 * 60]);
     await ethers.provider.send("evm_mine", []);
 
-    await expect(quorumAdapter.connect(submitter2).submitReport(1, balance, ts)).to.be.revertedWithCustomError(
+    await expect(quorumAdapter.connect(submitter2).submitReport(1, balance, 0, ts)).to.be.revertedWithCustomError(
       quorumAdapter,
       "StaleReport",
     );
@@ -99,13 +99,13 @@ describe("QuorumOracleAdapter operational flows", () => {
     const balance = parseEther("32");
 
     await quorumAdapter.connect(gov).setMaxStaleness(3600);
-    await quorumAdapter.connect(submitter1).submitReport(1, balance, ts);
+    await quorumAdapter.connect(submitter1).submitReport(1, balance, 0, ts);
 
     // Keep one-second margin because the tx itself is mined in the next block.
     await ethers.provider.send("evm_setNextBlockTimestamp", [Number(ts + 3599n)]);
     await ethers.provider.send("evm_mine", []);
 
-    await quorumAdapter.connect(submitter2).submitReport(1, balance, ts);
+    await quorumAdapter.connect(submitter2).submitReport(1, balance, 0, ts);
 
     expect(await stakingCore.beaconBalance()).to.equal(balance);
     expect(await stakingCore.beaconValidators()).to.equal(1n);

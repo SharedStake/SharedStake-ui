@@ -11,18 +11,20 @@ interface IAccountingSyncer {
     function syncAccounting() external;
 }
 
-/// @title WithdrawalQueueV2 - SharedStake V2 withdrawal queue
-/// @notice Three-step lifecycle:
-///   1. requestWithdrawals  — user burns stToken shares, obtains requestId(s)
-///   2. finalize            — guardian finalizes a batch, providing ETH at the agreed share rate
-///   3. claimWithdrawal     — request owner withdraws their ETH
+interface IReportTimeSource {
+    function minValidatorReportRefTime() external view returns (uint256);
+}
+
+/// @title WithdrawalQueueV2 - SharedStake V2 withdrawal queue (escrow model)
+/// @notice Lifecycle:
+///   1. requestWithdrawals  - user's shares move into escrow at the queue; the pool is unchanged
+///   2. finalize            - FINALIZER or GUARDIAN settles requests in order, paying
+///                            min(ethCap, current value of the escrowed shares) from funded ETH
+///   3. claimWithdrawal     - request owner withdraws the paid amount
 ///
-/// Invariants maintained:
-///   - No request can claim more ETH than it contributed shares × finalized share rate.
-///   - Once finalized, the ETH for a batch is locked and cannot be redirected.
-///   - Claimed flag prevents replay.
-///
-/// Safety: the contract accepts ETH during finalize so it can hold funds between finalize and claim.
+/// Funding: allowlisted modules push buffered ETH in through receiveFunding(); it stays part of
+/// totalPooledEther until a request is finalized. Router source for the finalize gate is
+/// `router` (setRouter) and, if unset, `accountingSyncer`.
 // slither-disable-next-line missing-inheritance
 contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
     using Address for address payable;
@@ -31,6 +33,9 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
     bytes32 public constant GOV = keccak256("GOV");
     bytes32 public constant ORACLE = keccak256("ORACLE");
     bytes32 public constant GUARDIAN = keccak256("GUARDIAN");
+    bytes32 public constant FINALIZER = keccak256("FINALIZER");
+
+    uint256 public constant PAUSE_REQUESTS = 1;
 
     // ── Types ─────────────────────────────────────────────────────────────────
     enum WithdrawalMode {
@@ -40,11 +45,12 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
 
     struct WithdrawalRequest {
         address owner;
-        uint256 stShares; // shares burned at request time
-        uint256 ethAmount; // ETH owed — set during finalize
+        uint256 stShares; // shares escrowed at request time
+        uint256 ethAmount; // ETH paid, set during finalize
         uint256 requestedAt; // request creation timestamp
         bool finalized;
         bool claimed;
+        uint256 ethCap; // value of the shares at request time (upper bound of the payout)
     }
 
     // ── State ─────────────────────────────────────────────────────────────────
@@ -58,15 +64,17 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
     // ETH locked for finalized-but-unclaimed requests.
     uint256 public lockedEther;
 
-    // ETH committed to requested-but-not-yet-finalized requests. Together with
-    // lockedEther this is the total ETH owed to unclaimed withdrawals.
-    uint256 public pendingEther;
+    // Sum of ethCap and shares over requested-but-not-finalized requests.
+    uint256 public pendingCap;
+    uint256 public pendingShares;
 
-    // Pull-based refunds for excess ETH sent during finalize.
-    mapping(address => uint256) public pendingRefunds;
-    // Aggregate of all pending per-guardian refunds; used by recoverEth and availableEther
-    // to prevent governance from draining ETH that belongs to guardian refund recipients.
-    uint256 public totalPendingRefunds;
+    // ETH received from modules and not yet assigned to a finalized request.
+    uint256 public fundedEther;
+
+    // Source of the minimum validator report reference time (finalize gate).
+    address public router;
+    mapping(address => bool) public isFunder;
+    uint256 public pauseFlags;
 
     // Queue finalization mode is oracle-controlled.
     WithdrawalMode public withdrawalMode;
@@ -101,13 +109,21 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
     event WithdrawalModeUpdated(WithdrawalMode mode, uint256 reportTimestamp);
     event BunkerParamsUpdated(uint256 bunkerMaxRequestsPerFinalize, uint256 bunkerMinRequestAge);
     event AccountingSyncerSet(address indexed syncer);
+    event RouterSet(address indexed router);
+    event FunderSet(address indexed funder, bool allowed);
+    event Funded(address indexed funder, uint256 amount, uint256 fundedEther);
+    event PauseFlagsSet(uint256 flags);
 
     // ── Errors ────────────────────────────────────────────────────────────────
     error RequestNotFinalized(uint256 requestId);
     error RequestAlreadyClaimed(uint256 requestId);
     error NotRequestOwner(uint256 requestId, address caller);
     error AmountOutOfBounds(uint256 amount);
-    error InsufficientFinalizeEth(uint256 required, uint256 provided);
+    error InsufficientFunding(uint256 required, uint256 funded);
+    error NotFunder(address caller);
+    error NotFinalizer(address caller);
+    error ReportGateNotMet(uint256 requestId, uint256 requestedAt, uint256 minReportRefTime);
+    error Paused();
     error InvalidRequestRange(uint256 from, uint256 to);
     error BunkerBatchTooLarge(uint256 requested, uint256 maxAllowed);
     error RequestTooYoung(uint256 requestId, uint256 requestTimestamp, uint256 minFinalizableTimestamp);
@@ -122,21 +138,23 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
         _grantRole(GOV, gov);
         _grantRole(ORACLE, gov);
         _grantRole(GUARDIAN, gov);
+        _grantRole(FINALIZER, gov);
     }
 
     // ── Request ───────────────────────────────────────────────────────────────
 
     /// @notice Burn stTokens and enqueue withdrawal requests.
     /// @param amounts  Array of stToken amounts to withdraw (each entry = one request).
-    /// @param owner    Address that will own the requests and can claim ETH. May differ
-    ///                 from msg.sender — the caller burns their own shares and assigns
-    ///                 the ETH claim to owner. Useful for vault/proxy integrations.
+    /// @param owner    Address that will own the requests and can claim ETH. Must be msg.sender.
     /// @return requestIds Assigned request IDs.
     function requestWithdrawals(
         uint256[] calldata amounts,
         address owner
     ) external nonReentrant returns (uint256[] memory requestIds) {
+        if (pauseFlags & PAUSE_REQUESTS != 0) revert Paused();
+        if (amounts.length == 0) revert Errors.InvalidAmount();
         if (owner == address(0)) revert Errors.ZeroAddress();
+        if (owner != msg.sender) revert Errors.PermissionDenied();
         // slither-disable-start reentrancy-benign
         // Sync happens before request state is written and the nonReentrant guard
         // prevents callback entry into queue mutators.
@@ -157,41 +175,38 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
         uint256 shares = ST_TOKEN.getSharesByPooledEth(stTokenAmount);
         if (shares == 0) revert Errors.InvalidAmount();
 
-        // Compute exact ETH value at current exchange rate before burning.
-        // Stored so finalization doesn't require a separate rate parameter.
+        // Escrow: shares move to the queue, the pool is unchanged. The cap is the value now.
         uint256 ethValue = ST_TOKEN.getPooledEthByShares(shares);
-
-        // Reduce totalPooledEther BEFORE burning shares to keep exchange rate
-        // consistent throughout the transaction (atomic state update).
-        uint256 currentPooled = ST_TOKEN.totalPooledEther();
-        // Revert rather than silently skipping the accounting update — skipping would
-        // leave totalPooledEther inflated by ethValue, allowing all remaining share
-        // holders to appear wealthier than they are.
-        if (currentPooled < ethValue) revert Errors.InvalidAmount();
-        ST_TOKEN.setTotalPooledEther(currentPooled - ethValue);
         ST_TOKEN.burnShares(msg.sender, shares);
+        ST_TOKEN.mintShares(address(this), shares);
 
         requestId = nextRequestId++;
         requests[requestId] = WithdrawalRequest({
             owner: owner,
             stShares: shares,
-            ethAmount: ethValue, // locked at request-time exchange rate
+            ethAmount: 0,
             requestedAt: block.timestamp,
             finalized: false,
-            claimed: false
+            claimed: false,
+            ethCap: ethValue
         });
 
-        pendingEther += ethValue;
+        pendingCap += ethValue;
+        pendingShares += shares;
         emit WithdrawalRequested(owner, requestId, shares, stTokenAmount);
     }
 
     // ── Finalize ──────────────────────────────────────────────────────────────
 
-    /// @notice Finalize all pending requests up to and including `lastRequestId`.
-    ///         Caller must send at least enough ETH to cover the sum of request ethAmounts.
-    ///         ETH amounts were locked at request time; no share rate recalculation here.
-    /// @param lastRequestId Last request ID to finalize (inclusive).
-    function finalize(uint256 lastRequestId) external payable onlyRole(GUARDIAN) nonReentrant {
+    /// @notice Finalize pending requests up to and including `lastRequestId`.
+    /// @dev Each request pays min(ethCap, value of its escrowed shares) out of fundedEther and the
+    ///      escrowed shares are burned. Requests must predate the oldest validator report reference time.
+    function finalize(uint256 lastRequestId) external nonReentrant {
+        if (!hasRole(FINALIZER, msg.sender) && !hasRole(GUARDIAN, msg.sender)) {
+            revert NotFinalizer(msg.sender);
+        }
+        _syncAccounting();
+
         uint256 fromId = lastFinalizedRequestId + 1;
         if (lastRequestId < fromId || lastRequestId >= nextRequestId) {
             revert InvalidRequestRange(fromId, lastRequestId);
@@ -202,47 +217,48 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
             revert BunkerBatchTooLarge(requestsCount, bunkerMaxRequestsPerFinalize);
         }
 
-        uint256 totalEthRequired = 0;
+        address gate = router != address(0) ? router : accountingSyncer;
+        uint256 minRef = gate == address(0) ? type(uint256).max : IReportTimeSource(gate).minValidatorReportRefTime();
+
+        uint256 totalPaid;
         for (uint256 id = fromId; id <= lastRequestId; ++id) {
             WithdrawalRequest storage req = requests[id];
+            if (gate != address(0) && req.requestedAt >= minRef) {
+                revert ReportGateNotMet(id, req.requestedAt, minRef);
+            }
             if (bunkerModeActive) {
                 uint256 minFinalizableTimestamp = req.requestedAt + bunkerMinRequestAge;
                 if (lastOracleReportTimestamp < minFinalizableTimestamp) {
                     revert RequestTooYoung(id, req.requestedAt, minFinalizableTimestamp);
                 }
             }
+            uint256 shares = req.stShares;
+            uint256 paid = ST_TOKEN.getPooledEthByShares(shares);
+            if (paid > req.ethCap) paid = req.ethCap;
+            if (paid > fundedEther - totalPaid) revert InsufficientFunding(totalPaid + paid, fundedEther);
+
+            ST_TOKEN.burnShares(address(this), shares);
+            ST_TOKEN.setTotalPooledEther(ST_TOKEN.totalPooledEther() - paid);
+
             req.finalized = true;
-            totalEthRequired += req.ethAmount; // ethAmount locked at request time
+            req.ethAmount = paid;
+            totalPaid += paid;
+            pendingCap -= req.ethCap;
+            pendingShares -= shares;
         }
 
-        if (msg.value < totalEthRequired) {
-            revert InsufficientFinalizeEth(totalEthRequired, msg.value);
-        }
-
-        lockedEther += totalEthRequired;
-        pendingEther -= totalEthRequired;
+        fundedEther -= totalPaid;
+        lockedEther += totalPaid;
         lastFinalizedRequestId = lastRequestId;
 
-        // Accrue any excess ETH for pull-based withdrawal instead of push refund.
-        // Push refund (sendValue) can revert if caller is a contract without receive(),
-        // and enables griefing via front-run dust sends.
-        if (msg.value > totalEthRequired) {
-            uint256 refund = msg.value - totalEthRequired;
-            pendingRefunds[msg.sender] += refund;
-            totalPendingRefunds += refund;
-        }
-
-        emit BatchFinalized(fromId, lastRequestId, totalEthRequired);
+        emit BatchFinalized(fromId, lastRequestId, totalPaid);
     }
 
-    /// @notice Withdraw any pending refund accrued from excess ETH sent during finalize().
-    ///         Uses pull pattern to avoid revert risk when caller is a contract.
-    function withdrawRefund() external nonReentrant {
-        uint256 amount = pendingRefunds[msg.sender];
-        if (amount == 0) revert Errors.InvalidAmount();
-        pendingRefunds[msg.sender] = 0;
-        totalPendingRefunds -= amount;
-        payable(msg.sender).sendValue(amount);
+    /// @notice Receive ETH from an allowlisted module. Counted in fundedEther.
+    function receiveFunding() external payable {
+        if (!isFunder[msg.sender]) revert NotFunder(msg.sender);
+        fundedEther += msg.value;
+        emit Funded(msg.sender, msg.value, fundedEther);
     }
 
     // ── Oracle mode update ────────────────────────────────────────────────────
@@ -285,11 +301,31 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
         emit AccountingSyncerSet(syncer);
     }
 
-    /// @notice Recover accidentally sent ETH that is not locked for claims.
-    ///         Note: pendingEther obligations are not backed by held ETH until finalize() is called.
-    ///         ETH pre-deposited via receive() for future finalize batches is NOT protected by this guard.
+    function setRouter(address router_) external onlyRole(GOV) {
+        if (router_ != address(0) && router_.code.length == 0) revert Errors.NotAContract();
+        router = router_;
+        emit RouterSet(router_);
+    }
+
+    function setFunder(address funder, bool allowed) external onlyRole(GOV) {
+        if (funder == address(0)) revert Errors.ZeroAddress();
+        isFunder[funder] = allowed;
+        emit FunderSet(funder, allowed);
+    }
+
+    /// @notice GUARDIAN or GOV may set pause flags; only GOV may clear them.
+    function setPauseFlags(uint256 flags) external {
+        bool isGov = hasRole(GOV, msg.sender);
+        if (!isGov && !hasRole(GUARDIAN, msg.sender)) revert Errors.Unauthorized();
+        if (pauseFlags & ~flags != 0 && !isGov) revert Errors.Unauthorized();
+        pauseFlags = flags;
+        emit PauseFlagsSet(flags);
+    }
+
+    /// @notice Recover ETH that is neither locked for claims nor funded for requests
+    ///         (for example plain transfers to receive()).
     function recoverEth(address payable to, uint256 amount) external onlyRole(GOV) {
-        uint256 available = address(this).balance - lockedEther - totalPendingRefunds;
+        uint256 available = address(this).balance - lockedEther - fundedEther;
         if (amount > available) revert Errors.InsufficientBalance();
         to.sendValue(amount);
     }
@@ -317,6 +353,7 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
 
     /// @notice Batch claim multiple finalized requests in one transaction.
     function claimWithdrawals(uint256[] calldata requestIds, address payable recipient) external nonReentrant {
+        if (requestIds.length == 0) revert Errors.InvalidAmount();
         if (recipient == address(0)) revert Errors.ZeroAddress();
         uint256 totalEth = 0;
         for (uint256 i; i < requestIds.length; ++i) {
@@ -336,7 +373,7 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
     }
 
     function _syncAccounting() private {
-        address syncer = accountingSyncer;
+        address syncer = router != address(0) ? router : accountingSyncer;
         if (syncer != address(0)) {
             IAccountingSyncer(syncer).syncAccounting();
         }
@@ -355,17 +392,26 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
         return (req.finalized, req.claimed, req.ethAmount);
     }
 
-    /// @notice ETH available in this contract (total balance minus locked-for-claims and pending guardian refunds).
+    /// @notice ETH held by the queue and not assigned to claims or funding.
     function availableEther() external view returns (uint256) {
-        return address(this).balance - lockedEther - totalPendingRefunds;
+        return address(this).balance - lockedEther - fundedEther;
     }
 
-    /// @notice ETH owed to withdrawal requestors: unfinalized (pendingEther) + finalized-but-unclaimed (lockedEther).
-    ///         Does not include excess ETH from over-funded finalize() calls pending guardian withdrawal (see pendingRefunds).
+    /// @notice ETH still to be funded for requested-but-not-finalized requests.
+    function unfundedPending() public view returns (uint256) {
+        return pendingCap > fundedEther ? pendingCap - fundedEther : 0;
+    }
+
+    /// @notice Alias kept for integrations: sum of caps of unfinalized requests.
+    function pendingEther() external view returns (uint256) {
+        return pendingCap;
+    }
+
+    /// @notice ETH owed to requestors at most: unfinalized caps + finalized-but-unclaimed payouts.
     function totalUnclaimedEther() external view returns (uint256) {
-        return pendingEther + lockedEther;
+        return pendingCap + lockedEther;
     }
 
-    /// @notice Accept plain ETH deposits (e.g., from StakingCore funding withdrawal queue).
+    /// @notice Plain ETH is accepted but not counted as funding; only recoverEth can move it.
     receive() external payable {}
 }

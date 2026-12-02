@@ -6,5 +6,10 @@ pragma solidity 0.8.20;
 ///         OracleAdapter is generic — it forwards a validated report through this
 ///         interface, so the same adapter works with both pre- and post-router systems.
 interface IReportable {
-    function reportBeacon(uint256 newBeaconValidators, uint256 newBeaconBalance) external;
+    function reportBeacon(
+        uint256 appearedValidators,
+        uint256 clBalance,
+        uint256 cumulativeReceived,
+        uint256 refTimestamp
+    ) external;
 }

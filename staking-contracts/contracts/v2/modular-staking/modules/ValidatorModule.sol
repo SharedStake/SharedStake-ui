@@ -13,6 +13,11 @@ import {IOperatorRegistry} from "../interfaces/IOperatorRegistry.sol";
 import {GranularPauseUpgradeable} from "../../lib/GranularPauseUpgradeable.sol";
 import {Errors} from "../../lib/Errors.sol";
 
+interface IFundableQueue {
+    function receiveFunding() external payable;
+    function unfundedPending() external view returns (uint256);
+}
+
 /// @title ValidatorModule - solo-validator staking module behind StakingRouter
 /// @notice Refactor of `StakingCore`. The Router is now the sole MINTER on StToken,
 ///         so this module never touches share supply directly. Instead it:
@@ -20,6 +25,11 @@ import {Errors} from "../../lib/Errors.sol";
 ///           2. Pushes 32-ETH chunks to the canonical beacon-chain deposit contract.
 ///           3. Forwards oracle-validated beacon balance reports to the Router so the
 ///              Router can rebase StToken.
+///
+///         ETH that reaches the module from outside `receiveDeposit` (validator exits, skims,
+///         donations) is first absorbed into `_uncreditedEther`; it becomes spendable
+///         (`_bufferedEther`) only when an oracle report credits it. Withdrawal credentials are
+///         derived from this contract's address, so exit proceeds always land here.
 ///
 /// Roles:
 ///   GOV          — config
@@ -37,6 +47,8 @@ contract ValidatorModule is Initializable, UUPSUpgradeable, AccessControlUpgrade
     // ── Pause IDs ─────────────────────────────────────────────────────────────
     /// @notice Blocks `receiveDeposit`, `reportBeacon`, and `depositToBeaconChain`.
     uint16 public constant PAUSE_RECEIVE = 0;
+    /// @notice Blocks `fundWithdrawals`.
+    uint16 public constant PAUSE_FUND_WITHDRAWALS = 1;
 
     // ── Constants ─────────────────────────────────────────────────────────────
     /// @notice Default mainnet beacon-chain deposit contract address. Used when
@@ -57,17 +69,25 @@ contract ValidatorModule is Initializable, UUPSUpgradeable, AccessControlUpgrade
     uint256 internal _beaconBalance; // last reported sum of validator balances
     uint256 internal _beaconValidators; // last reported validator count
     uint256 internal _depositedValidatorCount; // number of validator deposits ever pushed on beacon
-    bytes32 public expectedWithdrawalCredentials; // validated withdrawal creds prefix
+    bytes32 private __deprecated_expectedWithdrawalCredentials; // slot kept; credentials are now derived
     mapping(bytes32 => bool) internal _depositedPubkeys; // keccak256(pubkey) → already deposited
     IOperatorRegistry public operatorRegistry; // Optional operator registry for bond-based access
     mapping(bytes32 => bool) public approvedPubkeys; // keccak256(pubkey) → pre-approved for deposit
+    uint256 internal _uncreditedEther; // absorbed from outside receiveDeposit, not yet credited by a report
+    uint256 internal _totalReceived; // cumulative ETH absorbed from outside receiveDeposit
+    uint256 internal _totalCredited; // cumulative ETH credited into `_bufferedEther` by reports
+    uint256 internal _writtenOff; // deposits written off by GOV because they never appeared
+    address public withdrawalQueue; // queue funded by `fundWithdrawals`
 
     // ── Events ────────────────────────────────────────────────────────────────
     event DepositReceived(uint256 amount, uint256 newBufferedEther);
     event BeaconReported(uint256 beaconValidators, uint256 beaconBalance);
-    event ExitedEthSwept(uint256 amount, uint256 newBufferedEther);
+    event EthAbsorbed(uint256 amount, uint256 newUncreditedEther);
+    event EthCredited(uint256 amount, uint256 newBufferedEther, uint256 uncreditedEther);
+    event WithdrawalsFunded(address indexed queue, uint256 amount, uint256 newBufferedEther);
+    event WithdrawalQueueSet(address indexed queue);
+    event DepositsWrittenOff(uint256 count, uint256 totalWrittenOff);
     event BeaconChainDeposit(bytes pubkey, uint256 amount, uint256 newBufferedEther);
-    event ExpectedWithdrawalCredentialsSet(bytes32 indexed expected);
     event OperatorRegistrySet(address indexed registry);
     event PubkeyApproved(bytes32 indexed pubkeyHash);
     event PubkeyRevoked(bytes32 indexed pubkeyHash);
@@ -78,7 +98,9 @@ contract ValidatorModule is Initializable, UUPSUpgradeable, AccessControlUpgrade
     error BeaconBalanceSanityFailed(uint256 reported, uint256 maxAllowed);
     error BeaconValidatorCountSanityFailed(uint256 reported, uint256 maxAllowed);
     error InvalidBeaconReportTuple(uint256 beaconValidators, uint256 beaconBalance);
-    error WithdrawalCredentialsNotConfigured();
+    error BeaconValidatorCountNotMonotonic(uint256 reported, uint256 previous);
+    error InsufficientMissingDeposits(uint256 requested, uint256 missing);
+    error DepositReserveViolated(uint256 bufferAfter, uint256 unfundedPending);
     error InvalidWithdrawalCredentials();
     error BeaconDepositContractUnavailable(address beaconDepositContract);
     error DuplicatePubkey(bytes32 pubkeyHash);
@@ -129,7 +151,12 @@ contract ValidatorModule is Initializable, UUPSUpgradeable, AccessControlUpgrade
 
     /// @inheritdoc IStakingModule
     function totalEth() external view virtual override returns (uint256) {
-        return _bufferedEther + _beaconBalance;
+        return _bufferedEther + _beaconBalance + _transientEther();
+    }
+
+    /// @dev Deposits pushed to the beacon chain that have not appeared yet (and were not written off).
+    function _transientEther() internal view returns (uint256) {
+        return (_depositedValidatorCount - _beaconValidators - _writtenOff) * DEPOSIT_AMOUNT;
     }
 
     /// @inheritdoc IStakingModule
@@ -146,39 +173,88 @@ contract ValidatorModule is Initializable, UUPSUpgradeable, AccessControlUpgrade
 
     // ── Oracle reporting ─────────────────────────────────────────────────────
 
-    /// @notice ORACLE forwards a (already sanity-checked at adapter) report. We add
-    ///         a defensive cap here too in case the adapter is misconfigured.
+    /// @notice Absorb ETH that arrived outside `receiveDeposit` (exits, skims, donations).
+    ///         Permissionless. Absorbed ETH is not credited (not spendable, not pooled) until a report.
+    function absorb() external nonReentrant returns (uint256 absorbed) {
+        return _absorb();
+    }
+
+    function _absorb() internal returns (uint256 absorbed) {
+        uint256 accounted = _bufferedEther + _uncreditedEther;
+        uint256 bal = address(this).balance;
+        if (bal <= accounted) return 0;
+        absorbed = bal - accounted;
+        _uncreditedEther += absorbed;
+        _totalReceived += absorbed;
+        emit EthAbsorbed(absorbed, _uncreditedEther);
+    }
+
+    /// @notice ORACLE forwards a (already sanity-checked at adapter) report.
+    /// @param appearedValidators   Cumulative count of this module's deposits that ever appeared on the CL
+    ///                             (exited validators stay counted).
+    /// @param clBalance            Sum of current CL balances of the module's validators.
+    /// @param cumulativeReceived   All ETH that ever reached the module from outside `receiveDeposit`.
+    /// @param refTimestamp         Reference time of the report; strictly increasing, not in the future.
     function reportBeacon(
-        uint256 newBeaconValidators,
-        uint256 newBeaconBalance
-    ) external onlyRole(ORACLE) whenNotPaused(PAUSE_RECEIVE) {
-        if (newBeaconValidators == 0 && newBeaconBalance != 0) {
-            revert InvalidBeaconReportTuple(newBeaconValidators, newBeaconBalance);
+        uint256 appearedValidators,
+        uint256 clBalance,
+        uint256 cumulativeReceived,
+        uint256 refTimestamp
+    ) external onlyRole(ORACLE) nonReentrant whenNotPaused(PAUSE_RECEIVE) {
+        _absorb();
+
+        if (appearedValidators < _beaconValidators) {
+            revert BeaconValidatorCountNotMonotonic(appearedValidators, _beaconValidators);
+        }
+        // Appeared validators cannot exceed deposits that can still appear.
+        if (appearedValidators > _depositedValidatorCount) {
+            revert BeaconValidatorCountSanityFailed(appearedValidators, _depositedValidatorCount);
+        }
+        // A written-off deposit that appeared after all: shrink the write-off (gain flows through the cap).
+        if (appearedValidators + _writtenOff > _depositedValidatorCount) {
+            _writtenOff = _depositedValidatorCount - appearedValidators;
+        }
+        uint256 maxAppeared = _depositedValidatorCount - _writtenOff;
+        // Balance cap per appeared validator (also bounds the first report); none appeared => zero.
+        uint256 maxPlausible = appearedValidators * 48 ether;
+        if (clBalance > maxPlausible) revert BeaconBalanceSanityFailed(clBalance, maxPlausible);
+        if (appearedValidators == 0 && clBalance != 0) {
+            revert InvalidBeaconReportTuple(appearedValidators, clBalance);
         }
 
-        // Reported active validators cannot exceed validators ever deposited by this module.
-        // This blocks count-manipulation reports (e.g. huge validator count with unchanged
-        // balance) that can weaken later per-validator drift checks.
-        uint256 depositedValidators = _depositedValidatorCount;
-        if (newBeaconValidators > depositedValidators) {
-            revert BeaconValidatorCountSanityFailed(newBeaconValidators, depositedValidators);
-        }
+        // Credit only what the module really received, as bounded by the oracle's claim.
+        uint256 received = cumulativeReceived < _totalReceived ? cumulativeReceived : _totalReceived;
+        uint256 creditable = received > _totalCredited ? received - _totalCredited : 0;
 
-        if (_beaconValidators > 0) {
-            // Validator count cannot more than double per report (defense-in-depth)
-            uint256 maxValidators = _beaconValidators * 2;
-            if (newBeaconValidators > maxValidators)
-                revert BeaconValidatorCountSanityFailed(newBeaconValidators, maxValidators);
-            // Balance cap scales with the new validator count
-            uint256 maxPlausible = (newBeaconValidators * 32 ether * 3) / 2;
-            if (newBeaconBalance > maxPlausible) revert BeaconBalanceSanityFailed(newBeaconBalance, maxPlausible);
-        }
+        uint256 transient = (maxAppeared - appearedValidators) * DEPOSIT_AMOUNT;
+        uint256 credited = ROUTER.reportModuleBeaconBalance(MODULE_ID, clBalance + transient, creditable, refTimestamp);
+        if (credited > creditable) credited = creditable;
 
-        _beaconValidators = newBeaconValidators;
-        _beaconBalance = newBeaconBalance;
+        _uncreditedEther -= credited;
+        _bufferedEther += credited;
+        _totalCredited += credited;
+        _beaconValidators = appearedValidators;
+        _beaconBalance = clBalance;
 
-        ROUTER.reportModuleBeaconBalance(MODULE_ID, newBeaconBalance);
-        emit BeaconReported(newBeaconValidators, newBeaconBalance);
+        emit BeaconReported(appearedValidators, clBalance);
+        if (credited != 0) emit EthCredited(credited, _bufferedEther, _uncreditedEther);
+    }
+
+    /// @notice Move credited buffer ETH to the withdrawal queue to cover unfunded requests.
+    ///         Permissionless: fixed destination, bounded by buffer and the queue's unfunded demand.
+    ///         Pooled ETH is unchanged (module buffer becomes queue `fundedEther`).
+    function fundWithdrawals(
+        uint256 maxAmount
+    ) external nonReentrant whenNotPaused(PAUSE_FUND_WITHDRAWALS) returns (uint256 amount) {
+        address queue = withdrawalQueue;
+        if (queue == address(0)) return 0;
+        amount = IFundableQueue(queue).unfundedPending();
+        if (amount > _bufferedEther) amount = _bufferedEther;
+        if (amount > maxAmount) amount = maxAmount;
+        if (amount == 0) return 0;
+        _bufferedEther -= amount;
+        IFundableQueue(queue).receiveFunding{value: amount}();
+        emit WithdrawalsFunded(queue, amount, _bufferedEther);
     }
 
     // ── Beacon-chain deposit (NODE_OPERATOR) ─────────────────────────────────
@@ -222,9 +298,8 @@ contract ValidatorModule is Initializable, UUPSUpgradeable, AccessControlUpgrade
             revert InsufficientBuffer(_bufferedEther, DEPOSIT_AMOUNT);
         }
 
-        // Validate withdrawal credentials belong to the protocol
-        bytes32 expected = expectedWithdrawalCredentials;
-        if (expected == bytes32(0)) revert WithdrawalCredentialsNotConfigured();
+        // Credentials are bound to this module: exits and skims pay back to this contract.
+        bytes32 expected = expectedWithdrawalCredentials();
         if (withdrawal_credentials.length != 32) revert InvalidWithdrawalCredentials();
         bytes32 provided;
         assembly {
@@ -243,6 +318,12 @@ contract ValidatorModule is Initializable, UUPSUpgradeable, AccessControlUpgrade
         delete approvedPubkeys[pkHash];
 
         _bufferedEther -= DEPOSIT_AMOUNT;
+        // Keep enough buffer to cover withdrawal requests the queue has not been funded for.
+        address queue = withdrawalQueue;
+        if (queue != address(0)) {
+            uint256 unfunded = IFundableQueue(queue).unfundedPending();
+            if (_bufferedEther < unfunded) revert DepositReserveViolated(_bufferedEther, unfunded);
+        }
 
         IDepositContract(BEACON_DEPOSIT_CONTRACT).deposit{value: DEPOSIT_AMOUNT}(
             pubkey,
@@ -263,10 +344,24 @@ contract ValidatorModule is Initializable, UUPSUpgradeable, AccessControlUpgrade
 
     // ── Admin ────────────────────────────────────────────────────────────────
 
-    function setExpectedWithdrawalCredentials(bytes32 _expected) external onlyRole(GOV) {
-        if (_expected == bytes32(0)) revert InvalidWithdrawalCredentials();
-        expectedWithdrawalCredentials = _expected;
-        emit ExpectedWithdrawalCredentialsSet(_expected);
+    /// @notice Withdrawal credentials every beacon deposit must carry: 0x01 type, this contract.
+    function expectedWithdrawalCredentials() public view returns (bytes32) {
+        return bytes32(abi.encodePacked(bytes1(0x01), bytes11(0), address(this)));
+    }
+
+    /// @notice Set the withdrawal queue that `fundWithdrawals` pays into.
+    function setWithdrawalQueue(address queue) external onlyRole(GOV) {
+        withdrawalQueue = queue;
+        emit WithdrawalQueueSet(queue);
+    }
+
+    /// @notice Write off deposits that never appeared on the beacon chain. The loss reaches
+    ///         pooled ETH at the next report (through the transient term and the loss cap).
+    function writeOffMissingDeposits(uint256 count) external onlyRole(GOV) {
+        uint256 missing = _depositedValidatorCount - _beaconValidators - _writtenOff;
+        if (count == 0 || count > missing) revert InsufficientMissingDeposits(count, missing);
+        _writtenOff += count;
+        emit DepositsWrittenOff(count, _writtenOff);
     }
 
     /// @notice Pre-approve a validator pubkey for beacon deposit. Must be called by GOV
@@ -319,31 +414,29 @@ contract ValidatorModule is Initializable, UUPSUpgradeable, AccessControlUpgrade
         return _depositedValidatorCount;
     }
 
+    function uncreditedEther() external view returns (uint256) {
+        return _uncreditedEther;
+    }
+
+    function totalReceived() external view returns (uint256) {
+        return _totalReceived;
+    }
+
+    function totalCredited() external view returns (uint256) {
+        return _totalCredited;
+    }
+
+    function writtenOffDeposits() external view returns (uint256) {
+        return _writtenOff;
+    }
+
     /// @dev Direct ETH transfers are accepted but do NOT update _bufferedEther.
-    ///      Only Router-mediated deposits via receiveDeposit() update accounting.
-    ///      This prevents unbacked ETH from inflating totalEth() and breaking the
-    ///      Router accounting invariant (totalPooledEther == sum module.totalEth()).
+    ///      They stay unabsorbed until `absorb()` and are credited only by a report.
     receive() external payable virtual {
         emit DepositReceived(msg.value, _bufferedEther);
     }
 
-    /// @notice Sweep ETH that arrived outside normal accounting (e.g., validator exits)
-    ///         into the buffered pool so it becomes visible in totalEth().
-    /// @dev Call this AFTER the oracle has reported the reduced beacon balance for
-    ///      the exited validator(s). The sweep restores total ETH accounting without
-    ///      double-counting: the oracle lowers _beaconBalance, this raises _bufferedEther
-    ///      by the exit proceeds, leaving totalEth() unchanged net.
-    ///      If called before the oracle update, totalEth() temporarily includes both
-    ///      the still-reported beacon balance and the swept ETH. Pooled accounting is
-    ///      not inflated in that window; the next oracle decrease consumes the credit.
-    function sweepExitedEth() external onlyRole(GOV) nonReentrant {
-        uint256 unaccounted = address(this).balance - _bufferedEther;
-        if (unaccounted == 0) return;
-        _bufferedEther += unaccounted;
-        ROUTER.notifyExitedEther(MODULE_ID, unaccounted);
-        emit ExitedEthSwept(unaccounted, _bufferedEther);
-    }
-
     // ── Storage gap ─────────────────────────────────────────────────────────────
-    uint256[50] private __gap;
+    // 50 - 5 new slots (_uncreditedEther, _totalReceived, _totalCredited, _writtenOff, withdrawalQueue)
+    uint256[45] private __gap;
 }

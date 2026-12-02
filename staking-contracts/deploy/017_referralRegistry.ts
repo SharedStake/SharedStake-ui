@@ -13,7 +13,7 @@ import {waitForMined} from "../helpers/moduleDeployment";
 /**
  * Deploys the ReferralRegistry contract for on-chain referral attribution.
  * Grants ROUTER role to StakingCore and StakingRouter, grants FEE_CTRL to
- * FeeController, and wires FeeController's referral recipient to the registry.
+ * StakingRouter (the caller of depositReferralFeeShares), and wires FeeController's referral recipient to the registry.
  */
 const func: DeployFunction = async hre => {
   const ship = await Ship.init(hre);
@@ -47,13 +47,13 @@ const func: DeployFunction = async hre => {
     await waitForMined(referralRegistry.connect(govSigner).grantRole(ROUTER, stakingRouterDeployment.address));
   }
 
-  // Grant FEE_CTRL role to FeeController
+  // Grant FEE_CTRL role to StakingRouter (it calls depositReferralFeeShares; StakingCore is
+  // latched into router mode by 007 and FeeController never calls it).
   const feeControllerDeployment = await ship.get(FeeController__factory);
   const FEE_CTRL = await referralRegistry.FEE_CTRL();
-  const hasFeeCtrlRole = await referralRegistry.hasRole(FEE_CTRL, feeControllerDeployment.address);
-  if (!hasFeeCtrlRole) {
-    console.log("  Granting FEE_CTRL role to FeeController on ReferralRegistry...");
-    await waitForMined(referralRegistry.connect(govSigner).grantRole(FEE_CTRL, feeControllerDeployment.address));
+  if (!(await referralRegistry.hasRole(FEE_CTRL, stakingRouterDeployment.address))) {
+    console.log("  Granting FEE_CTRL role to StakingRouter on ReferralRegistry...");
+    await waitForMined(referralRegistry.connect(govSigner).grantRole(FEE_CTRL, stakingRouterDeployment.address));
   }
 
   const feeController = await connect(FeeController__factory, feeControllerDeployment.address);
@@ -68,4 +68,4 @@ const func: DeployFunction = async hre => {
 
 export default func;
 func.tags = ["modular-staking", "referralRegistry"];
-func.dependencies = ["stakingCore", "stakingRouter", "feeController", "stToken"];
+func.dependencies = ["stakingCore", "staking-router", "feeController", "stToken"];

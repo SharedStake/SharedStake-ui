@@ -106,9 +106,7 @@ describe("StakingRouter", () => {
 
     // Gov gets NODE_OPERATOR on mod1 so tests can drive depositToBeaconChain.
     await mod1.connect(gov).grantRole(NODE_OPERATOR_ROLE, gov.address);
-    expectedWithdrawalCreds = ethers.hexlify(ethers.randomBytes(32));
-    await mod1.connect(gov).setExpectedWithdrawalCredentials(expectedWithdrawalCreds);
-    await mod2.connect(gov).setExpectedWithdrawalCredentials(expectedWithdrawalCreds);
+    expectedWithdrawalCreds = ethers.concat(["0x01", ethers.zeroPadValue(mod1.target as string, 31)]);
   }
 
   beforeEach(deployFresh);
@@ -237,7 +235,8 @@ describe("StakingRouter", () => {
 
     it("routes 1 ETH to default module, mints 1:1 shares (bootstrap)", async () => {
       await router.connect(alice).submit(ZeroAddress, {value: parseEther("1")});
-      expect(await stToken.sharesOf(alice.address)).to.equal(parseEther("1"));
+      // 1e9 shares of the first mint are carved out to the dead address.
+      expect(await stToken.sharesOf(alice.address)).to.equal(parseEther("1") - 1_000_000_000n);
       expect(await stToken.totalPooledEther()).to.equal(parseEther("1"));
       expect(await mod1.bufferedEther()).to.equal(parseEther("1"));
     });
@@ -255,7 +254,7 @@ describe("StakingRouter", () => {
         .to.emit(router, "DepositAttributed")
         .withArgs(SOLO, alice.address, SOURCE_A, amount, amount, bob.address);
 
-      expect(await stToken.sharesOf(alice.address)).to.equal(amount);
+      expect(await stToken.sharesOf(alice.address)).to.equal(amount - 1_000_000_000n);
       expect(await stToken.totalPooledEther()).to.equal(amount);
       expect(await mod1.bufferedEther()).to.equal(amount);
     });
@@ -321,7 +320,7 @@ describe("StakingRouter", () => {
       });
 
       expect(attributionLogs.length).to.equal(0);
-      expect(await stToken.sharesOf(alice.address)).to.equal(amount);
+      expect(await stToken.sharesOf(alice.address)).to.equal(amount - 1_000_000_000n);
       expect(await stToken.totalPooledEther()).to.equal(amount);
       expect(await mod1.bufferedEther()).to.equal(amount);
     });
@@ -355,7 +354,7 @@ describe("StakingRouter", () => {
       const root = ethers.hexlify(ethers.randomBytes(32));
       await mod1.connect(gov).approvePubkey(pubkey);
       await mod1.connect(gov).depositToBeaconChain(pubkey, creds, sig, root);
-      await mod1.connect(oracle).reportBeacon(1, parseEther("33"));
+      await mod1.connect(oracle).reportBeacon(1, parseEther("33"), 0, (await ethers.provider.getBlock("latest"))!.timestamp);
 
       await expect(router.connect(bob).submit(ZeroAddress, {value: 1n})).to.be.reverted;
     });
@@ -388,7 +387,7 @@ describe("StakingRouter", () => {
 
       expect(await mod2.bufferedEther()).to.equal(amount);
       expect(await mod1.bufferedEther()).to.equal(0n);
-      expect(await stToken.sharesOf(alice.address)).to.equal(amount);
+      expect(await stToken.sharesOf(alice.address)).to.equal(amount - 1_000_000_000n);
     });
 
     it("reverts on unregistered module id", async () => {
@@ -433,9 +432,9 @@ describe("StakingRouter", () => {
       await mod1.connect(gov).approvePubkey(pubkey);
       await mod1.connect(gov).depositToBeaconChain(pubkey, creds, sig, root);
 
-      // Module's internal totalEth() is temporarily lower until the next report,
-      // but cap checks must include pending principal tracked by the router.
-      expect(await mod1.totalEth()).to.equal(parseEther("32"));
+      // Module totalEth() now includes in-flight principal (buffer 32 + transient 32),
+      // so cap checks see the full 64 without a separate router adjustment.
+      expect(await mod1.totalEth()).to.equal(parseEther("64"));
       expect(await router.moduleBeaconBalance(SOLO)).to.equal(parseEther("32"));
 
       await expect(router.connect(bob).submit(ZeroAddress, {value: parseEther("1")})).to.be.revertedWithCustomError(
@@ -706,7 +705,7 @@ describe("StakingRouter", () => {
 
     it("only registered module addr can call reportModuleBeaconBalance", async () => {
       await expect(
-        router.connect(impostor).reportModuleBeaconBalance(SOLO, parseEther("32")),
+        router.connect(impostor).reportModuleBeaconBalance(SOLO, parseEther("32"), 0, (await ethers.provider.getBlock("latest"))!.timestamp),
       ).to.be.revertedWithCustomError(router, "NotModule");
     });
 
@@ -726,7 +725,7 @@ describe("StakingRouter", () => {
       const govSharesBefore = await stToken.sharesOf(gov.address);
       const deployerSharesBefore = await stToken.sharesOf(deployer.address);
       const totalSharesBefore = await stToken.getTotalShares();
-      const tx = await mod1.connect(oracle).reportBeacon(1, parseEther("32.5"));
+      const tx = await mod1.connect(oracle).reportBeacon(1, parseEther("32.5"), 0, (await ethers.provider.getBlock("latest"))!.timestamp);
       const receipt = await tx.wait();
       const govSharesAfter = await stToken.sharesOf(gov.address);
       const deployerSharesAfter = await stToken.sharesOf(deployer.address);
@@ -796,7 +795,7 @@ describe("StakingRouter", () => {
       const operatorBefore = await stToken.sharesOf(deployer.address);
       const registryBefore = await stToken.sharesOf(registry.target);
 
-      await expect(mod1.connect(oracle).reportBeacon(1, parseEther("32.5"))).to.not.be.reverted;
+      await expect(mod1.connect(oracle).reportBeacon(1, parseEther("32.5"), 0, (await ethers.provider.getBlock("latest"))!.timestamp)).to.not.be.reverted;
 
       const treasuryAfter = await stToken.sharesOf(gov.address);
       const operatorAfter = await stToken.sharesOf(deployer.address);
@@ -807,7 +806,7 @@ describe("StakingRouter", () => {
     });
 
     it("rejects reports with validator count above deposited validator count", async () => {
-      await expect(mod1.connect(oracle).reportBeacon(1, parseEther("32")))
+      await expect(mod1.connect(oracle).reportBeacon(1, parseEther("32"), 0, (await ethers.provider.getBlock("latest"))!.timestamp))
         .to.be.revertedWithCustomError(mod1, "BeaconValidatorCountSanityFailed")
         .withArgs(1, 0);
     });
@@ -846,7 +845,7 @@ describe("StakingRouter", () => {
       const govSharesBefore = await stToken.sharesOf(gov.address);
       const deployerSharesBefore = await stToken.sharesOf(deployer.address);
 
-      await expect(mod1.connect(oracle).reportBeacon(2, parseEther("64")))
+      await expect(mod1.connect(oracle).reportBeacon(2, parseEther("64"), 0, (await ethers.provider.getBlock("latest"))!.timestamp))
         .to.emit(router, "ModuleBeaconReported")
         .withArgs(SOLO, parseEther("64"), 0);
 
@@ -868,65 +867,16 @@ describe("StakingRouter", () => {
 
       // Now totalPooledEther is still 32 (32 buffered → 32 on beacon, accounting unchanged).
       // Oracle reports baseline (32 ETH) — no delta, no fees.
-      await mod1.connect(oracle).reportBeacon(1, parseEther("32"));
+      await mod1.connect(oracle).reportBeacon(1, parseEther("32"), 0, (await ethers.provider.getBlock("latest"))!.timestamp);
       const sharesBefore = await stToken.sharesOf(gov.address);
 
       // Slash: validator drops to 31 ETH.
-      await mod1.connect(oracle).reportBeacon(1, parseEther("31"));
+      await mod1.connect(oracle).reportBeacon(1, parseEther("31"), 0, (await ethers.provider.getBlock("latest"))!.timestamp);
       const sharesAfter = await stToken.sharesOf(gov.address);
       expect(sharesAfter).to.equal(sharesBefore); // no fees on loss
       // totalPooledEther should be ~31 (down from 32).
       expect(await stToken.totalPooledEther()).to.be.lt(parseEther("32.0001"));
       expect(await stToken.totalPooledEther()).to.be.gte(parseEther("31"));
-    });
-
-    it("sweepExitedEth restores validator exit proceeds after a beacon decrease", async () => {
-      const pubkey = ethers.hexlify(ethers.randomBytes(48));
-      const creds = expectedWithdrawalCreds;
-      const sig = ethers.hexlify(ethers.randomBytes(96));
-      const root = ethers.hexlify(ethers.randomBytes(32));
-      await mod1.connect(gov).approvePubkey(pubkey);
-      await mod1.connect(gov).depositToBeaconChain(pubkey, creds, sig, root);
-      await mod1.connect(oracle).reportBeacon(1, parseEther("32"));
-
-      await mod1.connect(oracle).reportBeacon(0, 0);
-      expect(await stToken.totalPooledEther()).to.equal(0n);
-      expect(await router.moduleAppliedBeaconLosses(SOLO)).to.equal(parseEther("32"));
-
-      await gov.sendTransaction({to: mod1.target, value: parseEther("32")});
-      await expect(mod1.connect(gov).sweepExitedEth())
-        .to.emit(router, "ExitedEtherNotified")
-        .withArgs(SOLO, parseEther("32"), parseEther("32"), 0n, parseEther("32"));
-
-      expect(await stToken.totalPooledEther()).to.equal(parseEther("32"));
-      expect(await router.moduleAppliedBeaconLosses(SOLO)).to.equal(0n);
-    });
-
-    it("sweepExitedEth before a beacon decrease stores credit without inflating the pool", async () => {
-      const pubkey = ethers.hexlify(ethers.randomBytes(48));
-      const creds = expectedWithdrawalCreds;
-      const sig = ethers.hexlify(ethers.randomBytes(96));
-      const root = ethers.hexlify(ethers.randomBytes(32));
-      await mod1.connect(gov).approvePubkey(pubkey);
-      await mod1.connect(gov).depositToBeaconChain(pubkey, creds, sig, root);
-      await mod1.connect(oracle).reportBeacon(1, parseEther("32"));
-
-      await gov.sendTransaction({to: mod1.target, value: parseEther("32")});
-      await expect(mod1.connect(gov).sweepExitedEth())
-        .to.emit(router, "ExitedEtherNotified")
-        .withArgs(SOLO, parseEther("32"), 0n, parseEther("32"), parseEther("32"));
-      expect(await stToken.totalPooledEther()).to.equal(parseEther("32"));
-
-      await router.connect(gov).setMintCap(SOLO, parseEther("64"));
-      await expect(router.connect(bob).submit(ZeroAddress, {value: parseEther("1")})).to.be.revertedWithCustomError(
-        router,
-        "MintCapExceeded",
-      );
-
-      await mod1.connect(oracle).reportBeacon(0, 0);
-      expect(await stToken.totalPooledEther()).to.equal(parseEther("32"));
-      expect(await router.moduleExitedEtherCredit(SOLO)).to.equal(0n);
-      expect(await router.moduleAppliedBeaconLosses(SOLO)).to.equal(0n);
     });
 
     it("notifyBeaconDeposit baseline math: 32 ETH push then 33 ETH report yields +1 ETH delta", async () => {
@@ -938,7 +888,7 @@ describe("StakingRouter", () => {
       await mod1.connect(gov).depositToBeaconChain(pubkey, creds, sig, root);
 
       const govSharesAfter1 = await stToken.sharesOf(gov.address);
-      await mod1.connect(oracle).reportBeacon(1, parseEther("33"));
+      await mod1.connect(oracle).reportBeacon(1, parseEther("33"), 0, (await ethers.provider.getBlock("latest"))!.timestamp);
       const govSharesAfter2 = await stToken.sharesOf(gov.address);
       expect(govSharesAfter2).to.be.gt(govSharesAfter1);
     });
@@ -1016,7 +966,7 @@ describe("StakingRouter", () => {
         router,
         "ModuleCodeHashNotAllowed",
       );
-      await expect(mod1.connect(oracle).reportBeacon(1, parseEther("32.1"))).to.be.revertedWithCustomError(
+      await expect(mod1.connect(oracle).reportBeacon(1, parseEther("32.1"), 0, (await ethers.provider.getBlock("latest"))!.timestamp)).to.be.revertedWithCustomError(
         router,
         "ModuleCodeHashNotAllowed",
       );
@@ -1025,7 +975,7 @@ describe("StakingRouter", () => {
       const codeHash = await moduleCodeHash(mod1);
       await router.connect(gov).setModuleCodeHashAllowed(moduleType, codeHash, true);
       await expect(router.connect(bob).submit(ZeroAddress, {value: parseEther("1")})).to.not.be.reverted;
-      await expect(mod1.connect(oracle).reportBeacon(1, parseEther("32.1"))).to.not.be.reverted;
+      await expect(mod1.connect(oracle).reportBeacon(1, parseEther("32.1"), 0, (await ethers.provider.getBlock("latest"))!.timestamp)).to.not.be.reverted;
     });
   });
 
@@ -1061,7 +1011,7 @@ describe("StakingRouter", () => {
     it("LST modules cannot call validator-only report path", async () => {
       const lstSigner = await impersonateAccount(lstModule.target as string);
       const action = router.interface.getFunction("reportModuleBeaconBalance")!.selector;
-      await expect(router.connect(lstSigner).reportModuleBeaconBalance(LST_GATED, parseEther("1")))
+      await expect(router.connect(lstSigner).reportModuleBeaconBalance(LST_GATED, parseEther("1"), 0, (await ethers.provider.getBlock("latest"))!.timestamp))
         .to.be.revertedWithCustomError(router, "ModuleTypeActionMismatch")
         .withArgs(LST_GATED, await lstModule.moduleType(), action);
       await stopImpersonatingAccount(lstModule.target as string);
@@ -1106,8 +1056,8 @@ describe("StakingRouter", () => {
       const minted = sharesAfter - sharesBefore;
 
       expect(minted).to.be.gt(0n);
-      // 1:1 oracle, fresh module, no rebases → expect exactly 1e18 shares.
-      expect(minted).to.equal(parseEther("1"));
+      // 1:1 oracle, fresh module, no rebases → 1e18 shares, 1e9 carved out to the dead address.
+      expect(minted).to.equal(parseEther("1") - 1_000_000_000n);
       expect(await lstModule.lstHeld()).to.equal(parseEther("1"));
       expect(await lstToken.balanceOf(lstModule.target)).to.equal(parseEther("1"));
       expect(await stToken.totalPooledEther()).to.equal(totalPooledBefore + parseEther("1"));
@@ -1129,15 +1079,17 @@ describe("StakingRouter", () => {
       const sharesAfter = await stToken.sharesOf(alice.address);
       expect(sharesAfter).to.be.lt(sharesBefore);
       // Module's LST balance returns to 0.
-      expect(await lstModule.lstHeld()).to.equal(0n);
-      expect(await lstToken.balanceOf(lstModule.target)).to.equal(0n);
-      // Alice gets her LST back.
-      expect(await lstToken.balanceOf(alice.address)).to.equal(lstBalanceBefore + parseEther("1"));
+      // Module keeps the LST backing the 1e9 dead shares.
+      expect(await lstModule.lstHeld()).to.equal(1_000_000_000n);
+      expect(await lstToken.balanceOf(lstModule.target)).to.equal(1_000_000_000n);
+      // Alice gets her LST back (minus the dead-share carve-out).
+      expect(await lstToken.balanceOf(alice.address)).to.equal(lstBalanceBefore + parseEther("1") - 1_000_000_000n);
     });
 
     it("withdrawal queue syncs LST depeg accounting before request-time share math", async () => {
-      await lstModule.connect(alice).wrapLST(parseEther("2"), alice.address);
-      expect(await stToken.totalPooledEther()).to.equal(parseEther("2"));
+      // Wrap 1e9 extra so alice holds exactly 2e18 shares after the dead-share carve-out.
+      await lstModule.connect(alice).wrapLST(parseEther("2") + 1_000_000_000n, alice.address);
+      expect(await stToken.totalPooledEther()).to.equal(parseEther("2") + 1_000_000_000n);
 
       const WithdrawalQueueV2 = await ethers.getContractFactory("WithdrawalQueueV2");
       const queue = await WithdrawalQueueV2.deploy(stToken.target, gov.address);
@@ -1148,9 +1100,9 @@ describe("StakingRouter", () => {
       await queue.connect(alice).requestWithdrawals([parseEther("1")], alice.address);
 
       const request = await queue.getRequest(1);
-      expect(request.ethAmount).to.equal(parseEther("1"));
-      expect(await stToken.totalPooledEther()).to.equal(0n);
-      expect(await router.moduleAccountedEth(LST_MOD)).to.equal(parseEther("1"));
+      expect(request.ethCap).to.equal(parseEther("1"));
+      expect(await stToken.totalPooledEther()).to.equal(parseEther("1") + 500_000_000n);
+      expect(await router.moduleAccountedEth(LST_MOD)).to.equal(parseEther("1") + 500_000_000n);
     });
 
     it("mint cap exceeded reverts with MintCapExceeded", async () => {
@@ -1200,7 +1152,7 @@ describe("StakingRouter", () => {
       const root = ethers.hexlify(ethers.randomBytes(32));
       await mod1.connect(gov).approvePubkey(pubkey);
       await mod1.connect(gov).depositToBeaconChain(pubkey, creds, sig, root);
-      await mod1.connect(oracle).reportBeacon(1, parseEther("33"));
+      await mod1.connect(oracle).reportBeacon(1, parseEther("33"), 0, (await ethers.provider.getBlock("latest"))!.timestamp);
 
       await expect(lstModule.connect(alice).wrapLST(1n, alice.address)).to.be.reverted;
     });

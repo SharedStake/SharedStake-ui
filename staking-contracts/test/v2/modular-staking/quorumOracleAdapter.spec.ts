@@ -24,7 +24,7 @@ describe("QuorumOracleAdapter", () => {
   async function reportHash(validators: bigint, balance: bigint, reportTimestamp: bigint): Promise<string> {
     const nonce: bigint = await quorumAdapter.voteNonce();
     return ethers.keccak256(
-      abi.encode(["uint256", "uint256", "uint256", "uint256"], [nonce, validators, balance, reportTimestamp]),
+      abi.encode(["uint256", "uint256", "uint256", "uint256", "uint256"], [nonce, validators, balance, 0n, reportTimestamp]),
     );
   }
 
@@ -62,14 +62,14 @@ describe("QuorumOracleAdapter", () => {
     const balance = parseEther("32");
     const hash = await reportHash(validators, balance, ts);
 
-    await expect(quorumAdapter.connect(submitter1).submitReport(validators, balance, ts))
+    await expect(quorumAdapter.connect(submitter1).submitReport(validators, balance, 0, ts))
       .to.emit(quorumAdapter, "VoteSubmitted")
       .withArgs(hash, submitter1.address, validators, balance, ts, 1n, 2n);
 
     expect(await stakingCore.beaconBalance()).to.equal(BASELINE);
     expect(await quorumAdapter.reportFinalized(hash)).to.equal(false);
 
-    await expect(quorumAdapter.connect(submitter2).submitReport(validators, balance, ts))
+    await expect(quorumAdapter.connect(submitter2).submitReport(validators, balance, 0, ts))
       .to.emit(quorumAdapter, "ReportFinalized")
       .withArgs(hash, validators, balance, ts, 2n);
 
@@ -80,7 +80,7 @@ describe("QuorumOracleAdapter", () => {
     const beaconReports = await stakingCore.queryFilter(stakingCore.filters.BeaconReported());
     expect(beaconReports.length).to.equal(1);
 
-    await expect(quorumAdapter.connect(submitter3).submitReport(validators, balance, ts)).to.be.revertedWithCustomError(
+    await expect(quorumAdapter.connect(submitter3).submitReport(validators, balance, 0, ts)).to.be.revertedWithCustomError(
       quorumAdapter,
       "ReportAlreadyFinalized",
     );
@@ -91,9 +91,9 @@ describe("QuorumOracleAdapter", () => {
     const validators = 1n;
     const balance = parseEther("32");
 
-    await quorumAdapter.connect(submitter1).submitReport(validators, balance, ts);
+    await quorumAdapter.connect(submitter1).submitReport(validators, balance, 0, ts);
 
-    await expect(quorumAdapter.connect(submitter1).submitReport(validators, balance, ts)).to.be.revertedWithCustomError(
+    await expect(quorumAdapter.connect(submitter1).submitReport(validators, balance, 0, ts)).to.be.revertedWithCustomError(
       quorumAdapter,
       "DuplicateVote",
     );
@@ -107,8 +107,8 @@ describe("QuorumOracleAdapter", () => {
     const balance = parseEther("32");
     const hash = await reportHash(validators, balance, ts);
 
-    await quorumAdapter.connect(submitter1).submitReport(validators, balance, ts);
-    await quorumAdapter.connect(submitter2).submitReport(validators, balance, ts);
+    await quorumAdapter.connect(submitter1).submitReport(validators, balance, 0, ts);
+    await quorumAdapter.connect(submitter2).submitReport(validators, balance, 0, ts);
 
     expect(await quorumAdapter.reportVotes(hash)).to.equal(2n);
     expect(await quorumAdapter.reportFinalized(hash)).to.equal(false);
@@ -123,7 +123,7 @@ describe("QuorumOracleAdapter", () => {
     const staleTimestamp = nowTs - BigInt(7 * 60 * 60);
 
     await expect(
-      quorumAdapter.connect(submitter1).submitReport(1, parseEther("32"), staleTimestamp),
+      quorumAdapter.connect(submitter1).submitReport(1, parseEther("32"), 0, staleTimestamp),
     ).to.be.revertedWithCustomError(quorumAdapter, "StaleReport");
   });
 
@@ -134,7 +134,7 @@ describe("QuorumOracleAdapter", () => {
     const hash = await reportHash(1n, balance, staleTimestamp);
 
     await expect(
-      quorumAdapter.connect(submitter1).submitReport(1, balance, staleTimestamp),
+      quorumAdapter.connect(submitter1).submitReport(1, balance, 0, staleTimestamp),
     ).to.be.revertedWithCustomError(quorumAdapter, "StaleReport");
     expect(await quorumAdapter.reportVotes(hash)).to.equal(0n);
   });
@@ -146,7 +146,7 @@ describe("QuorumOracleAdapter", () => {
     const futureTimestamp = nowTs + BigInt(60 * 60);
 
     await expect(
-      quorumAdapter.connect(submitter1).submitReport(1, parseEther("32"), futureTimestamp),
+      quorumAdapter.connect(submitter1).submitReport(1, parseEther("32"), 0, futureTimestamp),
     ).to.be.revertedWithCustomError(quorumAdapter, "FutureReportTimestamp");
 
     expect(await stakingCore.beaconBalance()).to.equal(BASELINE);
@@ -156,39 +156,33 @@ describe("QuorumOracleAdapter", () => {
   it("rejects impossible report tuple (0 validators with non-zero balance)", async () => {
     await quorumAdapter.connect(gov).setQuorum(1);
     await expect(
-      quorumAdapter.connect(submitter1).submitReport(0, parseEther("1"), await latestTimestamp()),
+      quorumAdapter.connect(submitter1).submitReport(0, parseEther("1"), 0, await latestTimestamp()),
     ).to.be.revertedWithCustomError(quorumAdapter, "InvalidBeaconReportTuple");
   });
 
-  it("enforces upward drift guard", async () => {
+  it("no longer applies an upward drift guard at the adapter (principal-adjusted gain cap lives in the router)", async () => {
     await quorumAdapter.connect(gov).setQuorum(1);
 
-    await quorumAdapter.connect(submitter1).submitReport(1, parseEther("32"), await latestTimestamp());
+    await quorumAdapter.connect(submitter1).submitReport(1, parseEther("32"), 0, await latestTimestamp());
+    await quorumAdapter.connect(submitter2).submitReport(1, parseEther("36"), 0, await latestTimestamp());
 
-    await expect(
-      quorumAdapter.connect(submitter2).submitReport(1, parseEther("36"), await latestTimestamp()),
-    ).to.be.revertedWithCustomError(quorumAdapter, "BalanceDriftTooHigh");
-
-    expect(await stakingCore.beaconBalance()).to.equal(parseEther("32"));
+    expect(await stakingCore.beaconBalance()).to.equal(parseEther("36"));
   });
 
-  it("enforces slash guard", async () => {
+  it("no longer applies a slash guard at the adapter (net-loss cap lives in the router)", async () => {
     await quorumAdapter.connect(gov).setQuorum(1);
 
-    await quorumAdapter.connect(submitter1).submitReport(1, parseEther("32"), await latestTimestamp());
+    await quorumAdapter.connect(submitter1).submitReport(1, parseEther("32"), 0, await latestTimestamp());
+    await quorumAdapter.connect(submitter2).submitReport(1, parseEther("30"), 0, await latestTimestamp());
 
-    await expect(
-      quorumAdapter.connect(submitter2).submitReport(1, parseEther("30"), await latestTimestamp()),
-    ).to.be.revertedWithCustomError(quorumAdapter, "SlashTooLarge");
-
-    expect(await stakingCore.beaconBalance()).to.equal(parseEther("32"));
+    expect(await stakingCore.beaconBalance()).to.equal(parseEther("30"));
   });
 
   it("enforces submitter and gov permissions", async () => {
     await expect(quorumAdapter.connect(outsider).addSubmitter(outsider.address)).to.be.reverted;
     await expect(quorumAdapter.connect(outsider).removeSubmitter(submitter1.address)).to.be.reverted;
     await expect(quorumAdapter.connect(outsider).setQuorum(1)).to.be.reverted;
-    await expect(quorumAdapter.connect(outsider).submitReport(1, parseEther("32"), await latestTimestamp())).to.be
+    await expect(quorumAdapter.connect(outsider).submitReport(1, parseEther("32"), 0, await latestTimestamp())).to.be
       .reverted;
   });
 
@@ -239,9 +233,9 @@ describe("QuorumOracleAdapter", () => {
     await quorumAdapter.connect(gov).setQuorum(1);
     const ts = await latestTimestamp();
 
-    await quorumAdapter.connect(submitter1).submitReport(1, parseEther("32"), ts);
+    await quorumAdapter.connect(submitter1).submitReport(1, parseEther("32"), 0, ts);
     await expect(
-      quorumAdapter.connect(submitter2).submitReport(1, parseEther("32.1"), ts),
+      quorumAdapter.connect(submitter2).submitReport(1, parseEther("32.1"), 0, ts),
     ).to.be.revertedWithCustomError(quorumAdapter, "NonMonotonicReportTimestamp");
   });
 
@@ -250,11 +244,11 @@ describe("QuorumOracleAdapter", () => {
     await quorumAdapter.connect(gov).setMinReportInterval(3600);
 
     const firstTs = await latestTimestamp();
-    await quorumAdapter.connect(submitter1).submitReport(1, parseEther("32"), firstTs);
+    await quorumAdapter.connect(submitter1).submitReport(1, parseEther("32"), 0, firstTs);
 
     const secondTs = firstTs + 1n;
     await expect(
-      quorumAdapter.connect(submitter2).submitReport(1, parseEther("32"), secondTs),
+      quorumAdapter.connect(submitter2).submitReport(1, parseEther("32"), 0, secondTs),
     ).to.be.revertedWithCustomError(quorumAdapter, "ReportTooFrequent");
   });
 });

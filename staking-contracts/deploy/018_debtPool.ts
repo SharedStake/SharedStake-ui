@@ -1,7 +1,14 @@
 import {DeployFunction} from "hardhat-deploy/types";
 import Ship from "../utils/ship";
-import {DebtPool__factory, FeeController__factory, StToken__factory, WstToken__factory} from "../types";
+import {
+  DebtPool__factory,
+  FeeController__factory,
+  StakingRouter__factory,
+  StToken__factory,
+  WstToken__factory,
+} from "../types";
 import {resolveGovernanceAddress} from "../helpers/governance";
+import {waitForMined} from "../helpers/moduleDeployment";
 
 /**
  * Deploys the DebtPool contract for Merkle tree debt distribution.
@@ -12,10 +19,10 @@ const func: DeployFunction = async hre => {
   const {deploy, connect, accounts} = ship;
 
   const gov = await resolveGovernanceAddress(hre, ship);
-  const admin = gov; // Same as gov initially; GOV role gates createDistribution
+  const admin = gov; // Constructor admin is the signer; 015 moves DebtPool ADMIN (createDistribution) and GOV to the timelock
 
-  const feeControllerDeployment = await ship.get(FeeController__factory);
-  const feeControllerAddress = feeControllerDeployment.address;
+  // StakingRouter is the caller of receiveStETHAndUnwrap, so it holds FEE_CONTROLLER.
+  const stakingRouterDeployment = await ship.get(StakingRouter__factory);
 
   const stTokenDeployment = await ship.get(StToken__factory);
   const stTokenAddress = stTokenDeployment.address;
@@ -25,13 +32,15 @@ const func: DeployFunction = async hre => {
 
   const {contract: debtPool} = await deploy(DebtPool__factory, {
     from: accounts.deployer,
-    args: [stTokenAddress, wstTokenAddress, gov, admin, feeControllerAddress],
+    args: [stTokenAddress, wstTokenAddress, gov, admin, stakingRouterDeployment.address],
     log: true,
   });
 
   // Update FeeController.setRecipients() to wire in DebtPool address
   const feeController = await connect(FeeController__factory);
-  try {
+  const debtPoolAddress = debtPool.target as string;
+  const currentDebtPool = await feeController.debtPool();
+  if (currentDebtPool.toLowerCase() !== debtPoolAddress.toLowerCase()) {
     // Read current recipients
     const currentRecipients = await feeController.getRecipients();
     const treasury = currentRecipients[0];
@@ -40,18 +49,26 @@ const func: DeployFunction = async hre => {
 
     console.log("  Updating FeeController recipients to include DebtPool...");
     const govSigner = accounts.multiSig ?? accounts.deployer;
-    await feeController
-      .connect(govSigner)
-      .setRecipients(treasury, operator, referralRegistry, debtPool.target as string);
-    console.log(`  FeeController debtPool recipient set to ${debtPool.target}`);
-  } catch (e) {
-    console.log("  FeeController.setRecipients() failed or not available; manual configuration required.");
-    console.error(e);
+    await waitForMined(
+      feeController
+        .connect(govSigner)
+        .setRecipients(treasury, operator, referralRegistry, debtPoolAddress),
+    );
+    console.log(`  FeeController debtPool recipient set to ${debtPoolAddress}`);
+  } else {
+    console.log(`  FeeController debtPool recipient already set to ${debtPoolAddress}`);
   }
 
-  console.log(`  DebtPool deployed at: ${debtPool.target}`);
+  const wiredDebtPool = await feeController.debtPool();
+  if (wiredDebtPool.toLowerCase() !== debtPoolAddress.toLowerCase()) {
+    throw new Error(
+      `FeeController.debtPool() assertion failed: got ${wiredDebtPool}, expected ${debtPoolAddress}`,
+    );
+  }
+
+  console.log(`  DebtPool deployed at: ${debtPoolAddress}`);
 };
 
 export default func;
 func.tags = ["modular-staking", "debtPool"];
-func.dependencies = ["feeController", "stToken", "wstToken", "referralRegistry"];
+func.dependencies = ["feeController", "stToken", "wstToken", "referralRegistry", "staking-router"];

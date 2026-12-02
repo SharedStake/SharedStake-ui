@@ -19,18 +19,27 @@ interface IStakingRouter {
     }
 
     /// @notice Called by a validator module after the oracle's sanity-checked report.
-    ///         Router computes the delta vs. its stored baseline and rebases stToken.
-    function reportModuleBeaconBalance(bytes32 moduleId, uint256 newBeaconBalance) external;
+    /// @param moduleId       Reporting module id.
+    /// @param newTarget      Absolute baseline: reported CL balance plus in-flight (transient) deposits.
+    /// @param creditable     ETH already absorbed by the module that the oracle's cumulative figure
+    ///                       allows to be credited into the pool by this report.
+    /// @param refTimestamp   Reference timestamp of the report (strictly increasing per module).
+    /// @return credited      How much of `creditable` the router booked (the rest stays uncredited).
+    function reportModuleBeaconBalance(
+        bytes32 moduleId,
+        uint256 newTarget,
+        uint256 creditable,
+        uint256 refTimestamp
+    ) external returns (uint256 credited);
+
+    /// @notice Oldest reference time of the latest accepted report across validator modules
+    ///         that hold beacon exposure. Queue finalization requires requests older than this.
+    function minValidatorReportRefTime() external view returns (uint256);
 
     /// @notice Called by a validator module immediately after pushing ETH to the beacon
     ///         deposit contract. Updates the Router's beacon-balance baseline so the
     ///         next oracle report does not double-count the principal.
     function notifyBeaconDeposit(bytes32 moduleId, uint256 amount) external;
-
-    /// @notice Called by a validator module after sweeping exited ETH into its buffer.
-    ///         Restores pooled ETH for execution-layer proceeds so only true slash
-    ///         shortfalls remain as losses after a lower beacon-balance report.
-    function notifyExitedEther(bytes32 moduleId, uint256 amount) external;
 
     /// @notice Called by an LST module to mint stToken shares on LST deposit.
     function wrapFromModule(bytes32 moduleId, address recipient, uint256 ethEquiv) external;

@@ -177,11 +177,10 @@ const config: HardhatUserConfig = {
     outDir: "types",
     target: "ethers-v6",
   },
+  // DEPLOY_SINGLE_KEY=1 mimics localhost/sepolia/mainnet, where one key means no multiSig/alice/bob.
   namedAccounts: {
     deployer: `privatekey://0x${ACTIVE_DEPLOYER_PK}`,
-    multiSig: 1,
-    alice: 3,
-    bob: 4,
+    ...(process.env.DEPLOY_SINGLE_KEY ? {} : {multiSig: 1, alice: 3, bob: 4}),
   },
   preprocess: {
     eachLine: removeConsoleLog(hre => hre.network.name !== "hardhat" && hre.network.name !== "localhost"),

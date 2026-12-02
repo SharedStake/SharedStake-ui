@@ -6,6 +6,18 @@ import {Snapshots} from "./Snapshots.sol";
 import {PropertiesAsserts} from "./utils/PropertiesAsserts.sol";
 
 abstract contract Properties is PropertiesAsserts, Snapshots {
+    // This fixture registers one validator module and no LST modules (LST sum = 0).
+    function property_pooledMatchesBacking() public view returns (bool) {
+        uint256 backing = validatorModule.bufferedEther()
+            + stakingRouter.moduleBeaconBalance(SOLO)
+            + withdrawalQueueV2.fundedEther();
+        return stToken.totalPooledEther() == backing;
+    }
+
+    function property_noOverClaim() public view returns (bool) {
+        return ghosts.totalPaidToRequesters <= ghosts.totalDeposited;
+    }
+
     function property_totalSupplyEqualsTotalPooled() public view returns (bool) {
         uint256 totalPooled = stToken.totalPooledEther();
         uint256 pooledByShares = stToken.getPooledEthByShares(stToken.getTotalShares());
@@ -17,14 +29,28 @@ abstract contract Properties is PropertiesAsserts, Snapshots {
         uint256 nextId = withdrawalQueueV2.nextRequestId();
         for (uint256 id = 1; id < nextId; id++) {
             WithdrawalQueueV2.WithdrawalRequest memory req = withdrawalQueueV2.getRequest(id);
-            if (!req.claimed) sum += req.ethAmount;
+            if (!req.finalized) sum += req.ethCap;
+            else if (!req.claimed) sum += req.ethAmount;
         }
         return withdrawalQueueV2.totalUnclaimedEther() == sum;
     }
 
     function property_queueBalanceCoversFinalizedClaims() public view returns (bool) {
-        return address(withdrawalQueueV2).balance >=
-            withdrawalQueueV2.lockedEther() + withdrawalQueueV2.totalPendingRefunds();
+        return address(withdrawalQueueV2).balance >= withdrawalQueueV2.lockedEther();
+    }
+
+    function property_oldVeth2QueueBalanceCoversFinalizedClaims() public view returns (bool) {
+        return address(oldVeth2WithdrawalQueue).balance >=
+            oldVeth2WithdrawalQueue.lockedEther() + oldVeth2WithdrawalQueue.totalPendingRefunds();
+    }
+
+    function property_oldVeth2PendingBackedByCustody() public view returns (bool) {
+        return oldVeth2.balanceOf(address(oldVeth2WithdrawalQueue)) >= oldVeth2WithdrawalQueue.pendingVeth2();
+    }
+
+    function property_oldVeth2ClaimedAndLockedCoveredByFinalized() public view returns (bool) {
+        return oldVeth2WithdrawalQueue.totalClaimedEth() + oldVeth2WithdrawalQueue.lockedEther() <=
+            oldVeth2WithdrawalQueue.totalFinalizedEth();
     }
 
     function property_moduleAccountingMatchesBufferedPlusBeacon() public view returns (bool) {

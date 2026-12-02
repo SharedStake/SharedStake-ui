@@ -20,6 +20,7 @@ import {ethers} from "hardhat";
 import {expect} from "chai";
 import {parseEther, ZeroAddress} from "ethers";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
+import {finalizeFunded} from "./helpers/queueFunding";
 
 const SOLO = ethers.keccak256(ethers.toUtf8Bytes("FORK_SOLO"));
 const NODE_OPERATOR_ROLE = ethers.keccak256(ethers.toUtf8Bytes("NODE_OPERATOR"));
@@ -73,8 +74,7 @@ describeFork("SharedStake V2 Fork (mainnet beacon deposit)", () => {
     await router.connect(gov).setDefaultModule(SOLO);
 
     await validatorModule.connect(gov).grantRole(NODE_OPERATOR_ROLE, gov.address);
-    validatorExpectedCreds = ethers.hexlify(ethers.randomBytes(32));
-    await validatorModule.connect(gov).setExpectedWithdrawalCredentials(validatorExpectedCreds);
+    validatorExpectedCreds = ethers.concat(["0x01", ethers.zeroPadValue(validatorModule.target as string, 31)]);
   });
 
   // ── helpers ───────────────────────────────────────────────────────────
@@ -107,8 +107,7 @@ describeFork("SharedStake V2 Fork (mainnet beacon deposit)", () => {
   it("rejects deposit with invalid withdrawal credentials", async () => {
     await router.connect(alice).submit(ZeroAddress, {value: parseEther("32")});
 
-    const expectedCreds = ethers.hexlify(ethers.randomBytes(32));
-    await validatorModule.connect(gov).setExpectedWithdrawalCredentials(expectedCreds);
+    const expectedCreds = ethers.concat(["0x01", ethers.zeroPadValue(validatorModule.target as string, 31)]);
 
     const {pubkey, signature, depositDataRoot} = randDeposit();
     const badCreds = ethers.hexlify(ethers.randomBytes(32));
@@ -161,8 +160,6 @@ describeFork("SharedStake V2 Fork (mainnet beacon deposit)", () => {
       const ORACLE_ROLE = ethers.keccak256(ethers.toUtf8Bytes("ORACLE"));
       await validatorModule.connect(gov).grantRole(ORACLE_ROLE, gov.address);
 
-      // Ensure test keeps using configured protocol withdrawal credentials.
-      await validatorModule.connect(gov).setExpectedWithdrawalCredentials(validatorExpectedCreds);
     });
 
     it("mints treasury shares on beacon reward report", async () => {
@@ -225,7 +222,7 @@ describeFork("SharedStake V2 Fork (mainnet beacon deposit)", () => {
 
       // Step 3: gov (GUARDIAN role on queue) finalises — sends exact ETH.
       const ethOwed = req.ethAmount;
-      await queue.connect(gov).finalize(requestId, {value: ethOwed});
+      await finalizeFunded(queue, gov, requestId, ethOwed);
 
       const reqAfterFinalize = await queue.getRequest(requestId);
       expect(reqAfterFinalize.finalized).to.be.true;
@@ -287,10 +284,9 @@ describeFork("SharedStake V2 Fork (mainnet beacon deposit)", () => {
       expect(oAfter).to.equal(parseEther("0.03"));
     });
 
-    it("GOV can set expectedWithdrawalCredentials on ValidatorModule", async () => {
+    it("expectedWithdrawalCredentials is derived from the module address", async () => {
       // Set a specific credential on the validatorModule.
-      const expectedCreds = ethers.hexlify(ethers.randomBytes(32));
-      await validatorModule.connect(gov).setExpectedWithdrawalCredentials(expectedCreds);
+      const expectedCreds = ethers.concat(["0x01", ethers.zeroPadValue(validatorModule.target as string, 31)]);
       expect(await validatorModule.expectedWithdrawalCredentials()).to.equal(expectedCreds);
 
       // Ensure the module has at least 32 ETH buffered for the deposit calls below.
@@ -307,9 +303,6 @@ describeFork("SharedStake V2 Fork (mainnet beacon deposit)", () => {
       await validatorModule.connect(gov).approvePubkey(pubkey);
       await expect(validatorModule.connect(gov).depositToBeaconChain(pubkey, expectedCreds, signature, depositDataRoot))
         .to.not.be.reverted;
-
-      // Clean up: clear credentials so later tests aren't affected.
-      await validatorModule.connect(gov).setExpectedWithdrawalCredentials(validatorExpectedCreds);
     });
   });
 

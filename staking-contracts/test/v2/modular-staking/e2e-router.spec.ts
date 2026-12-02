@@ -21,6 +21,7 @@ import {ethers, upgrades} from "hardhat";
 import {expect} from "chai";
 import {parseEther, ZeroAddress} from "ethers";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
+import {finalizeFunded} from "./helpers/queueFunding";
 
 const SOLO = ethers.keccak256(ethers.toUtf8Bytes("E2E_ROUTER_SOLO"));
 
@@ -95,8 +96,7 @@ describe("StakingRouter E2E (SharedStake V2 modular)", () => {
     await validatorModule.connect(gov).grantRole(ORACLE_ROLE, oracleAdapter.target);
     await validatorModule.connect(gov).grantRole(NODE_OPERATOR_ROLE, gov.address);
     await oracleAdapter.connect(gov).addSubmitter(oracleSigner.address);
-    expectedWithdrawalCreds = ethers.hexlify(ethers.randomBytes(32));
-    await validatorModule.connect(gov).setExpectedWithdrawalCredentials(expectedWithdrawalCreds);
+    expectedWithdrawalCreds = ethers.concat(["0x01", ethers.zeroPadValue(validatorModule.target as string, 31)]);
 
     // Relax maxDeltaBps for E2E tests so we can simulate realistic rewards.
     await router.connect(gov).setMaxDeltaBps(1000);
@@ -105,9 +105,10 @@ describe("StakingRouter E2E (SharedStake V2 modular)", () => {
   // ── Step 1: Alice deposits ──────────────────────────────────────────────────
   it("Step 1: Alice deposits 10 ETH via the router (1:1 bootstrap)", async () => {
     await router.connect(alice).submit(ZeroAddress, {value: parseEther("10")});
-    expect(await stToken.sharesOf(alice.address)).to.equal(parseEther("10"));
+    // First mint carves 1e9 dead shares out of the 10 ETH (rate stays 1.0).
+    expect(await stToken.sharesOf(alice.address)).to.equal(parseEther("10") - 1_000_000_000n);
     expect(await stToken.totalPooledEther()).to.equal(parseEther("10"));
-    expect(await stToken.balanceOf(alice.address)).to.equal(parseEther("10"));
+    expect(await stToken.balanceOf(alice.address)).to.equal(parseEther("10") - 1_000_000_000n);
     expect(await validatorModule.bufferedEther()).to.equal(parseEther("10"));
   });
 
@@ -137,7 +138,7 @@ describe("StakingRouter E2E (SharedStake V2 modular)", () => {
     // tests in other suites that advance evm time via `evm_increaseTime`.
     const blk = await ethers.provider.getBlock("latest");
     const now = blk!.timestamp - 30; // beacon slot timestamps are always in the past (MIN_REPORT_TIMESTAMP_AGE = 12s)
-    await oracleAdapter.connect(oracleSigner).submitReport(1, parseEther("32.5"), now);
+    await oracleAdapter.connect(oracleSigner).submitReport(1, parseEther("32.5"), 0, now);
 
     // Pool stays at 32.5 ETH because fees are captured via share dilution,
     // not by increasing totalPooledEther beyond actual ETH backing.
@@ -205,7 +206,7 @@ describe("StakingRouter E2E (SharedStake V2 modular)", () => {
 
   // ── Step 9: Guardian finalizes ─────────────────────────────────────────────
   it("Step 9: Gov finalizes the request with sufficient ETH", async () => {
-    await withdrawalQueue.connect(gov).finalize(1, {value: parseEther("1.1")});
+    await finalizeFunded(withdrawalQueue, gov, 1, parseEther("1.1"));
     const req = await withdrawalQueue.getRequest(1);
     expect(req.finalized).to.be.true;
     expect(req.ethAmount).to.be.gt(0n);

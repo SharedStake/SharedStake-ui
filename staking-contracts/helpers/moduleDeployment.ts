@@ -76,7 +76,7 @@ export function readMintCapWei(
   return 0n;
 }
 
-function readFirstBooleanEnv(keys: string[]): boolean | undefined {
+export function readFirstBooleanEnv(keys: string[]): boolean | undefined {
   for (const key of keys) {
     const raw = process.env[key]?.trim().toLowerCase();
     if (!raw) continue;
@@ -85,6 +85,11 @@ function readFirstBooleanEnv(keys: string[]): boolean | undefined {
     throw new Error(`Invalid ${key}="${process.env[key]}". Expected true/false.`);
   }
   return undefined;
+}
+
+/** V2_ETH_ONLY: the launch accepts ETH only (no LST modules). Strict: an unrecognised value throws instead of failing open. */
+export function isEthOnlyLaunch(): boolean {
+  return readFirstBooleanEnv(["V2_ETH_ONLY"]) === true;
 }
 
 /**
@@ -140,6 +145,45 @@ export async function enableCodeHashAllowlistEnforcement(router: any, govSigner:
   await waitForMined(router.connect(govSigner).enableCodeHashEnforcement());
 }
 
+const DEAD_ADDRESS = "0x000000000000000000000000000000000000dEaD";
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+const DEFAULT_MIN_BOOTSTRAP_WEI = 1_000_000_000_000_000n;
+
+/**
+ * Validate bootstrap seed amount against StakingRouter.MIN_BOOTSTRAP and the module's mint cap
+ * before registration. Only enforced when StToken share supply is empty (first mint).
+ */
+export async function validateBootstrapSeed(
+  router: any,
+  moduleId: string,
+  mintCapWei: bigint,
+  seed: {amountWei: bigint; stToken: any},
+  name: string,
+): Promise<void> {
+  const totalShares: bigint = await seed.stToken.getTotalShares();
+  if (totalShares !== 0n) return;
+
+  const minBootstrap: bigint =
+    typeof router.MIN_BOOTSTRAP === "function" ? BigInt(await router.MIN_BOOTSTRAP()) : DEFAULT_MIN_BOOTSTRAP_WEI;
+  if (seed.amountWei < minBootstrap) {
+    throw new Error(
+      `[${name}] Bootstrap seed ${seed.amountWei} wei is below StakingRouter.MIN_BOOTSTRAP (${minBootstrap} wei).`,
+    );
+  }
+
+  const moduleInfo = await router.modules(moduleId);
+  const existingAddr: string = moduleInfo.addr ?? moduleInfo[0];
+  const existingCap: bigint = BigInt(moduleInfo.mintCapEth ?? moduleInfo[2] ?? 0n);
+  const effectiveCap =
+    existingAddr && existingAddr.toLowerCase() !== ZERO_ADDRESS ? existingCap : mintCapWei;
+
+  if (effectiveCap > 0n && seed.amountWei > effectiveCap) {
+    throw new Error(
+      `[${name}] Bootstrap seed ${seed.amountWei} wei exceeds module mintCap (${effectiveCap} wei).`,
+    );
+  }
+}
+
 /**
  * Register a module with StakingRouter (or skip if already registered).
  * Optionally sets it as the default module and verifies the registration.
@@ -156,11 +200,17 @@ export async function registerOrUpdateModule(
     verify?: boolean;
     pauseAfterRegistration?: boolean;
     guardianSigner?: SignerWithAddress;
+    /** First deposit made right after registration (before any pause); also asserted. */
+    seed?: {signer: SignerWithAddress; amountWei: bigint; stToken: any};
   } = {},
 ): Promise<void> {
+  if (opts.seed) {
+    await validateBootstrapSeed(router, moduleId, mintCapWei, opts.seed, name);
+  }
+
   // Check if already registered.
   const [existingAddr] = await router.modules(moduleId);
-  if (existingAddr && existingAddr.toLowerCase() !== "0x0000000000000000000000000000000000000000") {
+  if (existingAddr && existingAddr.toLowerCase() !== ZERO_ADDRESS) {
     if (existingAddr.toLowerCase() === moduleAddr.toLowerCase()) {
       console.log(`  [${name}] Already registered at ${existingAddr}`);
     } else {
@@ -173,25 +223,41 @@ export async function registerOrUpdateModule(
     await waitForMined(router.connect(govSigner).registerModule(moduleId, moduleAddr, mintCapWei));
   }
 
-  if (opts.pauseAfterRegistration) {
-    await pauseModuleAfterRegistrationIfRequested(
-      router,
-      opts.guardianSigner ?? govSigner,
-      moduleId,
-      name,
-      opts.pauseAfterRegistration,
-    );
-  }
-
-  if (opts.setDefault) {
-    const currentDefault: string = await router.defaultModuleId();
-    if (currentDefault !== moduleId) {
-      console.log(`  [${name}] Setting as default module...`);
-      await waitForMined(router.connect(govSigner).setDefaultModule(moduleId));
-    } else {
-      console.log(`  [${name}] Already set as default module`);
+  let seedError: unknown;
+  try {
+    // Check paused-and-unseeded state before mutating defaultModuleId so a rerun aborts cleanly.
+    if (opts.seed) await assertNotPausedBeforeSeed(router, moduleId, opts.seed, name);
+    // Everything after registration sits inside this try, so a requested pause runs even if a later step fails.
+    if (opts.setDefault) {
+      const currentDefault: string = await router.defaultModuleId();
+      if (currentDefault !== moduleId) {
+        console.log(`  [${name}] Setting as default module...`);
+        await waitForMined(router.connect(govSigner).setDefaultModule(moduleId));
+      } else {
+        console.log(`  [${name}] Already set as default module`);
+      }
+    }
+    // Bootstrap the share supply before any pause so the first mint cannot be front-run.
+    if (opts.seed) await seedRouter(router, moduleId, opts.seed, name);
+  } catch (err) {
+    seedError = err;
+  } finally {
+    if (opts.pauseAfterRegistration) {
+      try {
+        await pauseModuleAfterRegistrationIfRequested(
+          router,
+          opts.guardianSigner ?? govSigner,
+          moduleId,
+          name,
+          opts.pauseAfterRegistration,
+        );
+      } catch (pauseErr) {
+        if (!seedError) throw pauseErr;
+        console.error(`  [${name}] Failed to pause module after a failed post-registration step:`, pauseErr);
+      }
     }
   }
+  if (seedError) throw seedError;
 
   if (opts.verify) {
     const [verifyAddr] = await router.modules(moduleId);
@@ -200,6 +266,46 @@ export async function registerOrUpdateModule(
     }
     console.log(`  [${name}] Registration verified ✓`);
   }
+}
+
+/** Abort with manual recovery instructions if the module is paused while share supply is still empty. */
+async function assertNotPausedBeforeSeed(
+  router: any,
+  moduleId: string,
+  seed: {amountWei: bigint; stToken: any},
+  name: string,
+): Promise<boolean> {
+  if ((await seed.stToken.getTotalShares()) !== 0n) return false;
+  const info = await router.modules(moduleId);
+  if (info.paused ?? info[4]) {
+    // A previous run failed after registration and the dark-launch pause fired. Unpausing here would open
+    // an unseeded module (first mint exposed), so stop and name the manual recovery instead.
+    throw new Error(
+      `[${name}] Module is paused and the router has no shares (an earlier run failed after registration). ` +
+        `The script will not unpause an unseeded module. Recover by hand: GOV unpauseModule(${moduleId}) and ` +
+        `submitToModule(${moduleId}, 0x0) with value: ${seed.amountWei} wei in one private bundle (or atomic batch), ` +
+        `then GUARDIAN pauseModule if dark launch is wanted; then rerun. See DEPLOYMENT_GUIDE "Module Paused Before Seed".`,
+    );
+  }
+  return true;
+}
+
+/** Makes the first deposit (if supply is empty) and asserts dead shares exist and rate is 1.0. */
+export async function seedRouter(
+  router: any,
+  moduleId: string,
+  seed: {signer: SignerWithAddress; amountWei: bigint; stToken: any},
+  name: string,
+): Promise<void> {
+  const {signer, amountWei, stToken} = seed;
+  if (await assertNotPausedBeforeSeed(router, moduleId, seed, name)) {
+    console.log(`  [${name}] Seeding router with ${amountWei} wei...`);
+    await waitForMined(router.connect(signer).submitToModule(moduleId, "0x0000000000000000000000000000000000000000", {value: amountWei}));
+  }
+  const dead: bigint = await stToken.sharesOf(DEAD_ADDRESS);
+  if (dead < 1_000_000_000n) throw new Error(`[${name}] Seed check failed: dead shares ${dead} < 1e9`);
+  if ((await stToken.getTotalShares()) === 0n) throw new Error(`[${name}] Seed check failed: no shares`);
+  console.log(`  [${name}] Seed verified (dead shares ${dead}) ✓`);
 }
 
 export async function pauseModuleAfterRegistrationIfRequested(
@@ -262,28 +368,15 @@ export async function resolveBeaconDeposit(hre: HardhatRuntimeEnvironment, ship:
 // ── Withdrawal credentials ─────────────────────────────────────────────────────
 
 /**
- * Set expectedWithdrawalCredentials on a ValidatorModule / DVTModule.
- * Encodes the withdrawal queue address as ETH2 withdrawal credentials:
- *   0x01 00...00 <20-byte address>  (type 1 / BLS-to-execution-change format)
- *
- * Idempotent — skips if already set correctly.
- * Skipped on local networks (credentials are validated per-deposit; mocks accept any value).
+ * Assert a ValidatorModule / DVTModule derives its withdrawal credentials from its own address.
+ * Credentials are no longer configurable: 0x01 + 11 zero bytes + module address, so exit and skim
+ * proceeds always land on the module that accounts for them.
  */
-export async function wireWithdrawalCredentials(
-  module: any,
-  govSigner: SignerWithAddress,
-  withdrawalQueueAddress: string,
-): Promise<void> {
-  // Encode: 0x01 + 11 zero bytes + 20-byte address → 32 bytes total
-  const addrHex = withdrawalQueueAddress.replace(/^0x/i, "").toLowerCase().padStart(40, "0");
-  const credentials = `0x010000000000000000000000${addrHex}` as `0x${string}`;
-
+export async function assertDerivedWithdrawalCredentials(module: any): Promise<void> {
+  const moduleAddress = (await module.getAddress()).replace(/^0x/i, "").toLowerCase();
+  const expected = `0x010000000000000000000000${moduleAddress}`;
   const current: string = await module.expectedWithdrawalCredentials();
-  if (current.toLowerCase() === credentials.toLowerCase()) {
-    console.log(`  Withdrawal credentials already wired on ${module.target}`);
-    return;
+  if (current.toLowerCase() !== expected) {
+    throw new Error(`Module ${moduleAddress} withdrawal credentials ${current} != derived ${expected}`);
   }
-
-  console.log(`  Setting withdrawal credentials → ${credentials} on ${module.target}...`);
-  await waitForMined(module.connect(govSigner).setExpectedWithdrawalCredentials(credentials));
 }

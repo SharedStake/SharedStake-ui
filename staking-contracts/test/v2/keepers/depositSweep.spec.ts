@@ -71,6 +71,8 @@ describe("keepers/depositSweep", () => {
     function wire(contractMethods: Record<string, unknown>) {
       const module = makeFakeContract({
         expectedWithdrawalCredentials: async () => makeConfig().creds,
+        absorb: async () => makeFakeTx(),
+        fundWithdrawals: async () => makeFakeTx(),
         ...contractMethods,
       });
       restore = patchEthers({

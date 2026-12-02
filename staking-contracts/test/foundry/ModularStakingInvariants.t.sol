@@ -109,6 +109,18 @@ contract ModularStakingInvariants is Test {
 
     // Set initial min rate to max
     minRateObserved = type(uint256).max;
+
+    bytes4[] memory selectors = new bytes4[](9);
+    selectors[0] = this.deposit.selector;
+    selectors[1] = this.depositToModule.selector;
+    selectors[2] = this.pushToBeacon.selector;
+    selectors[3] = this.reportBeacon.selector;
+    selectors[4] = this.requestWithdrawal.selector;
+    selectors[5] = this.finalizeWithdrawals.selector;
+    selectors[6] = this.claimWithdrawal.selector;
+    selectors[7] = this.wrapStETH.selector;
+    selectors[8] = this.unwrapWstETH.selector;
+    targetSelector(FuzzSelector({addr: address(this), selectors: selectors}));
   }
 
   function _addUser(address addr) internal {
@@ -181,8 +193,10 @@ contract ModularStakingInvariants is Test {
     vm.prank(gov);
     router.setMaxDeltaBps(1000);
 
+    // refTimestamp must be strictly increasing per module and not in the future.
+    vm.warp(block.timestamp + 12);
     vm.prank(oracle);
-    validatorModule.reportBeacon(currentValidators, newBalance);
+    validatorModule.reportBeacon(currentValidators, newBalance, 0, block.timestamp);
   }
 
   function requestWithdrawal(address user, uint256 amount) public {
@@ -210,12 +224,16 @@ contract ModularStakingInvariants is Test {
     uint256 required = 0;
     for (uint256 i = lastFinalized + 1; i <= lastRequestId; i++) {
       WithdrawalQueueV2.WithdrawalRequest memory req = queue.getRequest(i);
-      required += req.ethAmount;
+      required += req.ethCap;
     }
 
+    // The queue is funded through an allowlisted funder, then finalized without value.
     vm.deal(gov, required + 1 ether);
-    vm.prank(gov);
-    queue.finalize{value: required}(lastRequestId);
+    vm.startPrank(gov);
+    queue.setFunder(gov, true);
+    if (required > 0) queue.receiveFunding{value: required}();
+    queue.finalize(lastRequestId);
+    vm.stopPrank();
   }
 
   function claimWithdrawal(address user, uint256 requestId) public {
@@ -270,8 +288,8 @@ contract ModularStakingInvariants is Test {
     for (uint256 i = 0; i < users.length; i++) {
       sum += stToken.balanceOf(users[i]);
     }
-    // Add wstToken holders' underlying stETH
-    uint256 wstTotal = wstToken.balanceOf(address(wstToken));
+    // Add stETH custodied by the wrapper for wstToken holders.
+    sum += stToken.balanceOf(address(wstToken));
     // Also count stETH held by queue (for pending withdrawals)
     sum += stToken.balanceOf(address(queue));
     // Count stETH held by router (should be 0)

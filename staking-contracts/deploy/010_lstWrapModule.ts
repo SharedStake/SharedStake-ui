@@ -5,6 +5,7 @@ import type {LSTWrapModule} from "../types";
 import {parseEther} from "ethers";
 import {
   assertGovernanceSigner,
+  isEthOnlyLaunch,
   getGovernanceSigner,
   pauseModuleAfterRegistrationIfRequested,
   readPauseAfterRegistration,
@@ -55,12 +56,20 @@ function chainlinkFeedAddressFor(networkName: string): string | undefined {
   }
 }
 
+/** V2_ETH_ONLY=true: the launch accepts ETH only. Mainnet/holesky otherwise default to deploying the stETH module. */
+export {isEthOnlyLaunch};
+
 const func: DeployFunction = async hre => {
   const ship = await Ship.init(hre);
   const {deploy, connect, accounts, address} = ship;
 
   const routerAddress = await address(StakingRouter__factory);
   if (!routerAddress) throw new Error("StakingRouter not deployed");
+
+  if (isEthOnlyLaunch()) {
+    console.log(`  Skipping LSTWrapModule on network=${hre.network.name} (V2_ETH_ONLY: ETH-only launch, no LST modules)`);
+    return;
+  }
 
   const stethAddress = stethAddressFor(hre.network.name);
   if (!stethAddress) {

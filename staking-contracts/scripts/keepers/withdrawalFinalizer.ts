@@ -2,9 +2,9 @@
  * withdrawalFinalizer — keeper that finalizes pending withdrawal-queue requests.
  *
  * Polls WithdrawalQueueV2 for the open range [lastFinalizedRequestId+1,
- * nextRequestId-1], sums the ethAmount required, and submits `finalize()` with
- * the matching ETH from the GUARDIAN wallet. Returns excess ETH automatically
- * (the queue refunds anything beyond the required total).
+ * nextRequestId-1] and submits `finalize()`
+ * ... after moving buffered module ETH into the queue with `fundWithdrawals()`.
+ * `finalize()` is non-payable: the queue pays from ETH it already holds.
  *
  * Usage:
  *   npx ts-node scripts/keepers/withdrawalFinalizer.ts
@@ -14,6 +14,7 @@
  * Required env vars:
  *   RPC_URL                JSON-RPC endpoint
  *   QUEUE_ADDRESS          WithdrawalQueueV2 deployment address
+ *   MODULE_ADDRESS         ValidatorModule address (fundWithdrawals is called before finalize)
  *   GUARDIAN_PRIVATE_KEY   Private key of GUARDIAN role-holder
  *
  * Optional env vars:
@@ -30,11 +31,15 @@ import * as os from "node:os";
 const QUEUE_ABI = [
   "function nextRequestId() view returns (uint256)",
   "function lastFinalizedRequestId() view returns (uint256)",
-  "function getRequest(uint256) view returns (tuple(address owner, uint256 stShares, uint256 ethAmount, bool finalized, bool claimed))",
-  "function finalize(uint256 lastRequestId) payable",
+  "function getRequest(uint256) view returns (tuple(address owner, uint256 stShares, uint256 ethAmount, uint256 requestedAt, bool finalized, bool claimed, uint256 ethCap))",
+  "function finalize(uint256 lastRequestId)",
+  "function unfundedPending() view returns (uint256)",
+  "function FINALIZER() view returns (bytes32)",
   "function GUARDIAN() view returns (bytes32)",
   "function hasRole(bytes32 role, address account) view returns (bool)",
 ];
+
+const MODULE_ABI = ["function fundWithdrawals(uint256 maxAmount) returns (uint256)"];
 
 // Explicit gas limits — avoid relying on automatic estimation, which can fail
 // under network congestion or near block-gas-limit conditions.
@@ -48,6 +53,7 @@ const STALE_LOCK_MS = 5 * 60 * 1000;
 export interface Config {
   rpcUrl: string;
   queueAddress: string;
+  moduleAddress: string;
   privateKey: string;
   dryRun: boolean;
   watch: boolean;
@@ -74,6 +80,7 @@ function loadConfig(): Config {
   return {
     rpcUrl: required("RPC_URL"),
     queueAddress: required("QUEUE_ADDRESS"),
+    moduleAddress: required("MODULE_ADDRESS"),
     privateKey: required("GUARDIAN_PRIVATE_KEY"),
     dryRun,
     watch,
@@ -169,7 +176,6 @@ export async function finalizeOnce(cfg: Config) {
     const batchEnd = fromId + batchSize - 1n;
     console.log(`[finalize] finalizing requests [${fromId}, ${batchEnd}]`);
 
-    let totalEth = 0n;
     let batchCount = 0n;
     for (let id = fromId; id <= batchEnd; id += 1n) {
       const req = await queue.getRequest(id);
@@ -177,16 +183,7 @@ export async function finalizeOnce(cfg: Config) {
         console.warn(`[finalize] request ${id} already finalized; skipping`);
         continue;
       }
-      totalEth += req.ethAmount;
       batchCount += 1n;
-    }
-    console.log(`[finalize] total ETH required: ${ethers.formatEther(totalEth)}`);
-
-    const balance: bigint = await provider.getBalance(wallet.address);
-    if (balance < totalEth) {
-      throw new Error(
-        `[finalize] guardian balance ${ethers.formatEther(balance)} ETH < required ${ethers.formatEther(totalEth)} ETH`,
-      );
     }
 
     // Compute explicit gas limit: base overhead + per-request cost. Use the
@@ -196,7 +193,7 @@ export async function finalizeOnce(cfg: Config) {
 
     if (cfg.dryRun) {
       console.log(
-        `[finalize] --dry-run: would finalize(${batchEnd}) with ${ethers.formatEther(totalEth)} ETH (gasLimit=${gasLimit})`,
+        `[finalize] --dry-run: would fundWithdrawals() then finalize(${batchEnd}) (gasLimit=${gasLimit})`,
       );
       return;
     }
@@ -205,7 +202,10 @@ export async function finalizeOnce(cfg: Config) {
     let backoff = cfg.initialBackoffMs;
     while (attempt < cfg.maxRetries) {
       try {
-        const tx = await queue.finalize(batchEnd, {value: totalEth, gasLimit});
+        const module = new ethers.Contract(cfg.moduleAddress, MODULE_ABI, wallet);
+        const fundTx = await module.fundWithdrawals(ethers.MaxUint256);
+        await fundTx.wait();
+        const tx = await queue.finalize(batchEnd, {gasLimit});
         console.log(`[finalize] tx submitted: ${tx.hash} (gasLimit=${gasLimit})`);
         const rcpt = await tx.wait();
         console.log(`[finalize] confirmed in block ${rcpt?.blockNumber}`);
@@ -225,9 +225,10 @@ export async function finalizeOnce(cfg: Config) {
 
 export async function verifyGuardianRole(queue: ethers.Contract, guardian: string): Promise<void> {
   const GUARDIAN_ROLE: string = await queue.GUARDIAN();
-  const has: boolean = await queue.hasRole(GUARDIAN_ROLE, guardian);
+  let has: boolean = await queue.hasRole(GUARDIAN_ROLE, guardian);
+  if (!has) has = await queue.hasRole(await queue.FINALIZER(), guardian);
   if (!has) {
-    throw new Error(`Address ${guardian} does not hold the GUARDIAN role on queue ${await queue.getAddress()}`);
+    throw new Error(`Address ${guardian} does not hold the GUARDIAN or FINALIZER role on queue ${await queue.getAddress()}`);
   }
 }
 
