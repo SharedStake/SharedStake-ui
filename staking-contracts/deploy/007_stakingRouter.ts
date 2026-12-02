@@ -32,9 +32,28 @@ const func: DeployFunction = async hre => {
     console.log("  StakingRouter already deployed at:", existingRouter.address);
     proxyAddress = existingRouter.address;
   } else {
-    const Factory = await hre.ethers.getContractFactory("StakingRouter", accounts.deployer);
+    // StakingRouter links the external library StakingRouterFees (fee minting, moved out for size).
+    const existingFees = await hre.deployments.getOrNull("StakingRouterFees");
+    let feesLibAddress = existingFees?.address;
+    if (!feesLibAddress) {
+      const feesLib = await (await hre.ethers.getContractFactory("StakingRouterFees", accounts.deployer)).deploy();
+      await feesLib.waitForDeployment();
+      feesLibAddress = await feesLib.getAddress();
+      const libArtifact = await hre.artifacts.readArtifact("StakingRouterFees");
+      await hre.deployments.save("StakingRouterFees", {
+        address: feesLibAddress,
+        abi: libArtifact.abi,
+        transactionHash: feesLib.deploymentTransaction()?.hash,
+      });
+      console.log("  StakingRouterFees library deployed at:", feesLibAddress);
+    }
+    const Factory = await hre.ethers.getContractFactory("StakingRouter", {
+      signer: accounts.deployer,
+      libraries: {StakingRouterFees: feesLibAddress},
+    });
     const proxy = await hre.upgrades.deployProxy(Factory, [stTokenAddress, gov], {
       kind: "uups",
+      unsafeAllow: ["external-library-linking"],
       initializer: "initialize",
     });
     await proxy.waitForDeployment();

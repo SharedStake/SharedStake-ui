@@ -13,6 +13,7 @@ import {ethers, upgrades} from "hardhat";
 import {expect} from "chai";
 import {parseEther, ZeroAddress} from "ethers";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
+import {routerFactory, ROUTER_UNSAFE} from "./helpers/routerFactory";
 
 const SOLO = ethers.keccak256(ethers.toUtf8Bytes("SOLO_MOD_1"));
 const SECONDARY = ethers.keccak256(ethers.toUtf8Bytes("SOLO_MOD_2"));
@@ -75,8 +76,8 @@ describe("StakingRouter", () => {
       0,
     );
 
-    const StakingRouter = await ethers.getContractFactory("StakingRouter");
-    router = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {kind: "uups", initializer: "initialize"});
+    const StakingRouter = await routerFactory();
+    router = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {...ROUTER_UNSAFE, kind: "uups", initializer: "initialize"});
     await router.waitForDeployment();
 
     // Mock beacon deposit contract for hardhat tests — accepts ETH without
@@ -151,8 +152,8 @@ describe("StakingRouter", () => {
     });
 
     it("rejects registration when module is wired to a different router", async () => {
-      const StakingRouter = await ethers.getContractFactory("StakingRouter");
-      const foreignRouter = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {kind: "uups", initializer: "initialize"});
+      const StakingRouter = await routerFactory();
+      const foreignRouter = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {...ROUTER_UNSAFE, kind: "uups", initializer: "initialize"});
       await foreignRouter.waitForDeployment();
 
       const ValidatorModule = await ethers.getContractFactory("ValidatorModule");
@@ -186,8 +187,8 @@ describe("StakingRouter", () => {
     });
 
     it("enforced code-hash allowlist blocks unallowlisted module registration", async () => {
-      const StakingRouter = await ethers.getContractFactory("StakingRouter");
-      const router2 = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {kind: "uups", initializer: "initialize"});
+      const StakingRouter = await routerFactory();
+      const router2 = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {...ROUTER_UNSAFE, kind: "uups", initializer: "initialize"});
       await router2.waitForDeployment();
 
       const ValidatorModule = await ethers.getContractFactory("ValidatorModule");
@@ -335,8 +336,8 @@ describe("StakingRouter", () => {
 
     it("reverts if defaultModuleId not set", async () => {
       // Deploy a fresh router with no default set.
-      const StakingRouter = await ethers.getContractFactory("StakingRouter");
-      const router2 = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {kind: "uups", initializer: "initialize"});
+      const StakingRouter = await routerFactory();
+      const router2 = await upgrades.deployProxy(StakingRouter, [stToken.target, gov.address], {...ROUTER_UNSAFE, kind: "uups", initializer: "initialize"});
       await router2.waitForDeployment();
       await expect(router2.connect(alice).submit(ZeroAddress, {value: parseEther("1")})).to.be.revertedWithCustomError(
         router2,

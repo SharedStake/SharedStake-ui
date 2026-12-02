@@ -6,6 +6,7 @@
 import {ethers, upgrades} from "hardhat";
 import {expect} from "chai";
 import {SignerWithAddress} from "@nomicfoundation/hardhat-ethers/signers";
+import {routerFactory, ROUTER_UNSAFE} from "./helpers/routerFactory";
 
 const GOV = ethers.keccak256(ethers.toUtf8Bytes("GOV"));
 const MOD_ID = ethers.keccak256(ethers.toUtf8Bytes("UUPS_GUARDS_MODULE"));
@@ -49,10 +50,12 @@ describe("UUPS guards (StakingRouter, ValidatorModule, LSTWrapModule, OperatorRe
   for (const c of cases) {
     describe(c.name, () => {
       let factory: any, proxy: any, args: any[];
+      // StakingRouter links the StakingRouterFees library.
+      const opts = c.name === "StakingRouter" ? {...ROUTER_UNSAFE, kind: "uups" as const} : {kind: "uups" as const};
       beforeEach(async () => {
-        factory = await ethers.getContractFactory(c.name);
+        factory = c.name === "StakingRouter" ? await routerFactory() : await ethers.getContractFactory(c.name);
         args = await c.args();
-        proxy = await upgrades.deployProxy(factory, args, {kind: "uups"});
+        proxy = await upgrades.deployProxy(factory, args, opts);
       });
 
       it("upgradeToAndCall by non-GOV reverts with the role error (and upgradeTo too)", async () => {
@@ -73,11 +76,11 @@ describe("UUPS guards (StakingRouter, ValidatorModule, LSTWrapModule, OperatorRe
       });
 
       it("OpenZeppelin validateImplementation accepts the implementation (storage/upgrade safety)", async () => {
-        await upgrades.validateImplementation(factory, {kind: "uups"});
+        await upgrades.validateImplementation(factory, opts);
       });
 
       it("storage layout is compatible with itself (validateUpgrade)", async () => {
-        await upgrades.validateUpgrade(factory, factory, {kind: "uups"});
+        await upgrades.validateUpgrade(factory, factory, opts);
       });
     });
   }
