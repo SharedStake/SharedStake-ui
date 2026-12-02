@@ -160,16 +160,13 @@ describe("QuorumOracleAdapter", () => {
     ).to.be.revertedWithCustomError(quorumAdapter, "InvalidBeaconReportTuple");
   });
 
-  it("enforces upward drift guard", async () => {
+  it("no longer applies an upward drift guard at the adapter (principal-adjusted gain cap lives in the router)", async () => {
     await quorumAdapter.connect(gov).setQuorum(1);
 
     await quorumAdapter.connect(submitter1).submitReport(1, parseEther("32"), 0, await latestTimestamp());
+    await quorumAdapter.connect(submitter2).submitReport(1, parseEther("36"), 0, await latestTimestamp());
 
-    await expect(
-      quorumAdapter.connect(submitter2).submitReport(1, parseEther("36"), 0, await latestTimestamp()),
-    ).to.be.revertedWithCustomError(quorumAdapter, "BalanceDriftTooHigh");
-
-    expect(await stakingCore.beaconBalance()).to.equal(parseEther("32"));
+    expect(await stakingCore.beaconBalance()).to.equal(parseEther("36"));
   });
 
   it("no longer applies a slash guard at the adapter (net-loss cap lives in the router)", async () => {

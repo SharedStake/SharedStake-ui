@@ -76,32 +76,17 @@ library OracleValidation {
         }
     }
 
-    /// @notice Validate per-validator balance drift is within bounds.
-    /// @param beaconValidators     Number of validators in the new report.
-    /// @param beaconBalance        Sum of balances in the new report (wei).
-    /// @param lastBeaconValidators_ Validator count from the last accepted report.
-    /// @param lastBeaconBalance_    Balance sum from the last accepted report (wei).
-    /// @param maxDriftBps_         Maximum allowed per-validator gain in basis points.
+    /// @notice Per-validator average drift check removed for validator targets: `beaconValidators` is
+    ///         cumulative (exited validators stay counted), so exits followed by new activations
+    ///         legitimately raise `beaconBalance / beaconValidators`. The router enforces the
+    ///         principal-adjusted gain cap, and `validateBeaconTuple` / module checks enforce bounds.
     function validateDrift(
-        uint256 beaconValidators,
-        uint256 beaconBalance,
-        uint256 lastBeaconValidators_,
-        uint256 lastBeaconBalance_,
-        uint256 maxDriftBps_
-    ) internal pure {
-        if (lastBeaconValidators_ > 0 && beaconValidators > 0) {
-            uint256 prevAvg = lastBeaconBalance_ / lastBeaconValidators_;
-            uint256 newAvg = beaconBalance / beaconValidators;
-
-            if (prevAvg > 0 && newAvg > prevAvg) {
-                uint256 gainBps = ((newAvg - prevAvg) * 10000) / prevAvg;
-                if (gainBps > maxDriftBps_) revert BalanceDriftTooHigh(gainBps, maxDriftBps_);
-            }
-            // Downward moves are not checked here: the validator count is cumulative (exited
-            // validators stay counted), so exits legitimately lower the per-validator average.
-            // Net losses are capped in StakingRouter (maxLossBps + GUARDIAN override).
-        }
-    }
+        uint256,
+        uint256,
+        uint256,
+        uint256,
+        uint256
+    ) internal pure {}
 
     /// @notice Validate that a slash event did not exceed the per-report cap.
     /// @param beaconBalance        New total beacon balance (wei).
