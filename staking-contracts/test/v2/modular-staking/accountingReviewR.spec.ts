@@ -278,6 +278,26 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       "event LossOverrideConsumed(bytes32 indexed moduleId, uint256 amount)",
     ];
 
+    it("another module's override cannot authorize over-cap gains or losses", async () => {
+      const c: Ctx = await setupAccounting();
+      const router = await ethers.getContractAt("StakingRouter", c.routerAddr);
+      const moduleA = h("OVERRIDE_MODULE_A");
+      const beacon = await (await ethers.getContractFactory("MockBeaconDeposit")).deploy();
+      const vmA = await upgrades.deployProxy(await ethers.getContractFactory("ValidatorModule"),
+        [c.routerAddr, moduleA, c.gov.address, await beacon.getAddress()], {kind: "uups"});
+      await router.connect(c.gov).setModuleCodeHashAllowed(await vmA.moduleType(), await vmA.implementationCodeHash(), true);
+      await router.connect(c.gov).registerModule(moduleA, await vmA.getAddress(), 0);
+      await c.submit(c.a, E("64"));
+      await c.deposit32(2);
+      await c.report(2, E("64"), 0n);
+      const expiry = (await ethers.provider.getBlock("latest"))!.timestamp + 86400;
+      await router.connect(c.gov).setLossOverride(moduleA, E("32"), expiry);
+      await expect(c.report(2, E("80"), 0n)).to.be.revertedWithCustomError(router, "BeaconReportSanityFailed");
+      expect(await router.lossOverride(moduleA)).to.deep.equal([E("32"), BigInt(expiry)]);
+      await expect(c.report(2, E("32"), 0n)).to.be.revertedWithCustomError(router, "NetLossExceedsCap");
+      expect(await router.lossOverride(moduleA)).to.deep.equal([E("32"), BigInt(expiry)]);
+    });
+
     it("a live override is left untouched when receipts cover the excess (EL-only gain is capped and carried)", async () => {
       const c: Ctx = await setupAccounting();
       const r: any = await ethers.getContractAt(OVR_ABI, c.routerAddr);

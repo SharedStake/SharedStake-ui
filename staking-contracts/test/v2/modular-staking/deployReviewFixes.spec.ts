@@ -68,6 +68,31 @@ describe("deploy review fixes (D-01 .. D-04)", function () {
     });
   }
 
+  it("018 rejects a post-wiring FeeController debtPool mismatch", async () => {
+    await deployments.fixture(["modular-staking"]);
+    const ship = await Ship.init(hre);
+    const originalInit = Ship.init;
+    const originalConnect = ship.connect;
+    ship.connect = (async (factory: any, ...args: any[]) => {
+      const contract = await (originalConnect as any)(factory, ...args);
+      if (factory !== FeeController__factory) return contract;
+      let reads = 0;
+      return new Proxy(contract, {
+        get(target, property) {
+          if (property === "debtPool") return async () => ++reads === 1 ? target.debtPool() : ZeroAddress;
+          const value = (target as any)[property];
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    }) as typeof ship.connect;
+    Ship.init = async () => ship;
+    try {
+      await expect(deploy018(hre)).to.be.rejectedWith(/FeeController\.debtPool\(\) assertion failed/);
+    } finally {
+      Ship.init = originalInit;
+    }
+  });
+
   describe("D-01: 014_governance SGT validation on non-local networks", () => {
     beforeEach(async () => {
       await deployments.fixture(["stToken"]);
