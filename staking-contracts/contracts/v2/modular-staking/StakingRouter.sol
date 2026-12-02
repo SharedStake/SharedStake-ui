@@ -504,7 +504,7 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
                 }
                 emit LossOverrideConsumed(moduleId, netLoss);
             }
-            delete lossOverride[moduleId];
+            if (!lossOverride[moduleId].gain) delete lossOverride[moduleId];
             _applyPoolLoss(moduleId, currentPooled, netLoss);
             delta = _signedDelta(netLoss, true);
         }
@@ -1186,6 +1186,10 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     function _setOverride(bytes32 moduleId, uint256 maxDelta, uint256 expiry, bool gain) internal {
         _requireModuleRegistered(moduleId);
         if (expiry > block.timestamp + 3 days) revert Errors.InvalidAmount();
+        // GUARDIAN cannot overwrite a live GOV gain override.
+        if (!gain && lossOverride[moduleId].gain && lossOverride[moduleId].expiry >= block.timestamp) {
+            revert Errors.InvalidAmount();
+        }
         lossOverride[moduleId] = LossOverride({maxLoss: maxDelta, expiry: expiry, gain: gain});
     }
 

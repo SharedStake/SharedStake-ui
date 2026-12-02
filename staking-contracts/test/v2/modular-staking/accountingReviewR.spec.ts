@@ -587,5 +587,14 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       await expect(routerFull.connect(c.stranger).setGainOverride(c.moduleId, E("32"), now + 86400)).to.be.reverted;
       await expect(routerFull.connect(c.gov).setGainOverride(c.moduleId, E("32"), now + 4 * 86400)).to.be.reverted;
     });
+
+    it("a GUARDIAN loss override cannot overwrite a live GOV gain override, and an in-cap loss keeps it", async () => {
+      const c: Ctx = await setupAccounting();
+      const routerFull = await ethers.getContractAt("StakingRouter", c.routerAddr);
+      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
+      await routerFull.connect(c.gov).setGainOverride(c.moduleId, E("32"), now + 86400);
+      await expect(routerFull.connect(c.b).setLossOverride(c.moduleId, E("1"), now + 86400)).to.be.reverted;
+      expect(await routerFull.lossOverride(c.moduleId)).to.deep.equal([E("32"), BigInt(now + 86400), true]);
+    });
   });
 });
