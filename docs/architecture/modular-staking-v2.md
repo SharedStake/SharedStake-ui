@@ -132,8 +132,6 @@ User → StakingRouter.submit(referral) {value: ETH}
 OracleSubmitter → OracleAdapter.submitReport(validators, balance, ts)
                → validateStaleness: now - ts ≤ maxStaleness
                → validateTimestamp:  ts ≤ now - MIN_REPORT_TIMESTAMP_AGE (12s)
-               → validateDrift:      Δbalance/validator ≤ maxDriftBps
-               → validateSlash:      totalLoss ≤ maxSlashBps
                → StakingRouter.reportModuleBeaconBalance(moduleId, newBalance)
                  → Δrewards = newBalance - lastBalance
                  → FeeController.computeFees(Δrewards)
@@ -221,7 +219,7 @@ After oracle report:
 
 1. Only **one contract** holds MINTER at a time (StakingRouter XOR StakingCore).
 2. `totalPendingRefunds ≤ address(WithdrawalQueueV2).balance` — guardian refunds cannot be drained by `recoverEth`.
-3. `beaconBalance` changes per oracle report are bounded by `maxDriftBps` and `maxSlashBps`.
+3. `beaconBalance` changes per oracle report are bounded by the router's `maxDeltaBps` (gain) and `maxLossBps` (loss).
 4. First oracle report is bounded by `MAX_BEACON_BALANCE_PER_VALIDATOR = 2048 ETH` (C2 fix).
 5. Oracle reports with `reportTimestamp ≥ block.timestamp - MIN_REPORT_TIMESTAMP_AGE` (12s) are rejected.
 6. DVTModule is deferred to `feat/dvt-module` (PR 381) and is **not part of PR 379**. After PR 381 merges it will be registered via `StakingRouter.registerModule()` with no core contract changes.

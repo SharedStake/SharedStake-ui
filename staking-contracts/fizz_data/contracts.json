@@ -5070,28 +5070,6 @@
         "stateMutability": "nonpayable"
       },
       {
-        "name": "setMaxDriftBps",
-        "inputs": [
-          {
-            "name": "bps",
-            "type": "uint256",
-            "internalType": "uint256"
-          }
-        ],
-        "stateMutability": "nonpayable"
-      },
-      {
-        "name": "setMaxSlashBps",
-        "inputs": [
-          {
-            "name": "bps",
-            "type": "uint256",
-            "internalType": "uint256"
-          }
-        ],
-        "stateMutability": "nonpayable"
-      },
-      {
         "name": "setMaxStaleness",
         "inputs": [
           {
@@ -5255,28 +5233,6 @@
             "name": "account",
             "type": "address",
             "internalType": "address"
-          }
-        ],
-        "stateMutability": "nonpayable"
-      },
-      {
-        "name": "setMaxDriftBps",
-        "inputs": [
-          {
-            "name": "bps",
-            "type": "uint256",
-            "internalType": "uint256"
-          }
-        ],
-        "stateMutability": "nonpayable"
-      },
-      {
-        "name": "setMaxSlashBps",
-        "inputs": [
-          {
-            "name": "bps",
-            "type": "uint256",
-            "internalType": "uint256"
           }
         ],
         "stateMutability": "nonpayable"

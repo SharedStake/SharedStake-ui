@@ -242,22 +242,18 @@ describe("modular-staking role/access sweep", () => {
 
     it("enforces GOV-only config/membership and SUBMITTER-only report submission", async () => {
       const block = await ethers.provider.getBlock("latest");
-      const ts = BigInt(block!.timestamp);
+      const ts = BigInt(block!.timestamp) - 50n;
 
       await expect(adapter.connect(outsider).addSubmitter(submitter.address)).to.be.reverted;
       await expect(adapter.connect(outsider).removeSubmitter(submitter.address)).to.be.reverted;
       await expect(adapter.connect(outsider).setQuorum(1)).to.be.reverted;
       await expect(adapter.connect(outsider).setMaxStaleness(100)).to.be.reverted;
-      await expect(adapter.connect(outsider).setMaxDriftBps(400)).to.be.reverted;
-      await expect(adapter.connect(outsider).setMaxSlashBps(200)).to.be.reverted;
       await expect(adapter.connect(outsider).submitReport(1, parseEther("32"), 0, ts)).to.be.reverted;
 
       await expect(adapter.connect(gov).addSubmitter(submitter.address)).to.not.be.reverted;
       await expect(adapter.connect(gov).addSubmitter(alice.address)).to.not.be.reverted;
       await expect(adapter.connect(gov).setQuorum(1)).to.not.be.reverted;
       await expect(adapter.connect(gov).setMaxStaleness(100)).to.not.be.reverted;
-      await expect(adapter.connect(gov).setMaxDriftBps(400)).to.not.be.reverted;
-      await expect(adapter.connect(gov).setMaxSlashBps(200)).to.not.be.reverted;
       await expect(adapter.connect(submitter).submitReport(1, parseEther("32"), 0, ts)).to.not.be.reverted;
       await expect(adapter.connect(gov).removeSubmitter(submitter.address)).to.not.be.reverted;
     });

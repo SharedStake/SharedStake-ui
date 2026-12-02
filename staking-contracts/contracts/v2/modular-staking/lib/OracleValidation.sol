@@ -12,7 +12,6 @@ library OracleValidation {
     // ── Errors ────────────────────────────────────────────────────────────────
     error StaleReport(uint256 reportAge, uint256 maxAge);
     error BalanceDriftTooHigh(uint256 actual, uint256 max);
-    error SlashTooLarge(uint256 actual, uint256 max);
     error FutureReportTimestamp(uint256 reportTimestamp, uint256 currentTimestamp);
     error InvalidBeaconReportTuple(uint256 beaconValidators, uint256 beaconBalance);
     error NonMonotonicReportTimestamp(uint256 reportTimestamp, uint256 lastReportTimestamp);
@@ -31,8 +30,6 @@ library OracleValidation {
         if (beaconValidators == 0 && beaconBalance != 0) {
             revert InvalidBeaconReportTuple(beaconValidators, beaconBalance);
         }
-        // Absolute cap enforced unconditionally — including on the first report where
-        // validateDrift and validateSlashGuard are no-ops (lastBeaconValidators_ == 0).
         if (beaconValidators > 0 && beaconBalance / beaconValidators > MAX_BEACON_BALANCE_PER_VALIDATOR) {
             revert InvalidBeaconReportTuple(beaconValidators, beaconBalance);
         }
@@ -73,33 +70,6 @@ library OracleValidation {
         uint256 reportAge = block.timestamp > reportTimestamp ? block.timestamp - reportTimestamp : 0;
         if (reportAge > maxStalenessSeconds_) {
             revert StaleReport(reportAge, maxStalenessSeconds_);
-        }
-    }
-
-    /// @notice Per-validator average drift check removed for validator targets: `beaconValidators` is
-    ///         cumulative (exited validators stay counted), so exits followed by new activations
-    ///         legitimately raise `beaconBalance / beaconValidators`. The router enforces the
-    ///         principal-adjusted gain cap, and `validateBeaconTuple` / module checks enforce bounds.
-    function validateDrift(
-        uint256,
-        uint256,
-        uint256,
-        uint256,
-        uint256
-    ) internal pure {}
-
-    /// @notice Validate that a slash event did not exceed the per-report cap.
-    /// @param beaconBalance        New total beacon balance (wei).
-    /// @param lastBeaconBalance_   Prior total beacon balance (wei).
-    /// @param maxSlashBps_         Maximum allowed balance drop in basis points.
-    function validateSlashGuard(
-        uint256 beaconBalance,
-        uint256 lastBeaconBalance_,
-        uint256 maxSlashBps_
-    ) internal pure {
-        if (lastBeaconBalance_ > 0 && beaconBalance < lastBeaconBalance_) {
-            uint256 lossBps = ((lastBeaconBalance_ - beaconBalance) * 10000) / lastBeaconBalance_;
-            if (lossBps > maxSlashBps_) revert SlashTooLarge(lossBps, maxSlashBps_);
         }
     }
 }

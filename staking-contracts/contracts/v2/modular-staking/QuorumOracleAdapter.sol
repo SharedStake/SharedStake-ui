@@ -20,13 +20,9 @@ contract QuorumOracleAdapter is AccessControl {
     uint256 public quorum;
     uint256 public submitterCount;
 
-    uint256 public constant MIN_DRIFT_BPS = 100; // 1% minimum drift cap (cannot be disabled)
-    uint256 public constant MIN_SLASH_BPS = 50; // 0.5% minimum slash cap (cannot be disabled)
     uint256 public constant MIN_REPORT_TIMESTAMP_AGE = 12; // 1 Ethereum beacon slot = 12 s
 
     uint256 public maxStalenessSeconds = 6 hours;
-    uint256 public maxDriftBps = 1000; // DEPRECATED: not enforced since R-02 (see setMaxDriftBps)
-    uint256 public maxSlashBps = 500; // 5% total-balance slash cap per report
     uint256 public minReportIntervalSeconds = 1 hours;
 
     // ── State ─────────────────────────────────────────────────────────────────
@@ -65,8 +61,6 @@ contract QuorumOracleAdapter is AccessControl {
     event SubmitterRemoved(address indexed submitter);
     event QuorumSet(uint256 quorum);
     event MaxStalenessSet(uint256 seconds_);
-    event MaxDriftSet(uint256 bps);
-    event MaxSlashSet(uint256 bps);
     event MinReportIntervalSet(uint256 seconds_);
     event VotesCleared(uint256 indexed newNonce);
 
@@ -74,13 +68,11 @@ contract QuorumOracleAdapter is AccessControl {
     error InvalidQuorum(uint256 provided, uint256 submitterCount_);
     error DuplicateVote(bytes32 reportHash, address submitter);
     error ReportAlreadyFinalized(bytes32 reportHash);
-    error BelowMinimum(uint256 value, uint256 minimum);
 
     // Re-exported from OracleValidation library so these appear in the ABI and
     // off-chain tools (ethers.js / viem) can decode oracle revert reasons.
     error StaleReport(uint256 reportAge, uint256 maxAge);
     error BalanceDriftTooHigh(uint256 actual, uint256 max);
-    error SlashTooLarge(uint256 actual, uint256 max);
     error FutureReportTimestamp(uint256 reportTimestamp, uint256 currentTimestamp);
     error InvalidBeaconReportTuple(uint256 beaconValidators, uint256 beaconBalance);
     error NonMonotonicReportTimestamp(uint256 reportTimestamp, uint256 lastReportTimestamp);
@@ -147,13 +139,6 @@ contract QuorumOracleAdapter is AccessControl {
             revert ReportTimestampTooFresh(reportTimestamp, block.timestamp, MIN_REPORT_TIMESTAMP_AGE);
         }
         OracleValidation.validateStaleness(reportTimestamp, maxStalenessSeconds);
-        OracleValidation.validateDrift(
-            beaconValidators,
-            beaconBalance,
-            lastBeaconValidators,
-            lastBeaconBalance,
-            maxDriftBps
-        );
     }
 
     // ── Config (GOV only) ─────────────────────────────────────────────────────
@@ -171,20 +156,6 @@ contract QuorumOracleAdapter is AccessControl {
     function setMaxStaleness(uint256 seconds_) external onlyRole(GOV) {
         maxStalenessSeconds = seconds_;
         emit MaxStalenessSet(seconds_);
-    }
-
-    /// @notice DEPRECATED: no longer enforced. `OracleValidation.validateDrift` is a no-op since R-02;
-    ///         per-report gains are bounded by StakingRouter `maxDeltaBps`. Kept for ABI compatibility.
-    function setMaxDriftBps(uint256 bps) external onlyRole(GOV) {
-        if (bps < MIN_DRIFT_BPS) revert BelowMinimum(bps, MIN_DRIFT_BPS);
-        maxDriftBps = bps;
-        emit MaxDriftSet(bps);
-    }
-
-    function setMaxSlashBps(uint256 bps) external onlyRole(GOV) {
-        if (bps < MIN_SLASH_BPS) revert BelowMinimum(bps, MIN_SLASH_BPS);
-        maxSlashBps = bps;
-        emit MaxSlashSet(bps);
     }
 
     /// @notice Set minimum interval between accepted reports. 0 disables cadence gating.

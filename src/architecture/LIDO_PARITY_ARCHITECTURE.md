@@ -139,14 +139,14 @@ Rationale:
 
 | # | Scenario | Path | Mitigation | Status |
 |---|---|---|---|---|
-| T1 | Malicious oracle inflates beacon balance | Oracle.submitReport → overstated beaconBalance → mass fee minting | `maxDriftBps` + `maxSlashBps` limits; sanity check in StakingCore | ✅ Mitigated |
+| T1 | Malicious oracle inflates beacon balance | Oracle.submitReport → overstated beaconBalance → mass fee minting | router `maxDeltaBps` + `maxLossBps` limits; sanity check in StakingCore | ✅ Mitigated |
 | T2 | Stale oracle halts protocol | Last oracle report is old; totalPooledEther stale | `maxStalenessSeconds` gate in OracleAdapter; GUARDIAN can pause | ✅ Mitigated |
 | T3 | Unauthorized share minting | Direct call to StToken.mintShares | MINTER role required; only StakingCore + WithdrawalQueueV2 hold it | ✅ Mitigated |
 | T4 | Withdrawal double-claim | User calls claimWithdrawal twice | `claimed` bool checked first; reentrancy guard | ✅ Mitigated |
 | T5 | Withdrawal before finalization | User claims before guardian finalizes | `finalized` bool checked | ✅ Mitigated |
 | T6 | Claim by non-owner | Bob claims Alice's withdrawal | `owner != msg.sender` check | ✅ Mitigated |
 | T7 | Flash-loan amplified deposit | Deposit large ETH, withdraw before rebase | No same-block withdrawal (queue requires finalization) | ✅ Mitigated |
-| T8 | Fee inflation via fake rewards | Compromised oracle reports enormous rewards | `maxDriftBps` per-validator cap limits fee inflation | ✅ Mitigated |
+| T8 | Fee inflation via fake rewards | Compromised oracle reports enormous rewards | router `maxDeltaBps` gain cap limits fee inflation | ✅ Mitigated |
 | T9 | Governance key compromise | GOV grants malicious MINTER | Timelock delay; multisig threshold; guardian pause/cancel flow | Release gate: verify timelock role handoff |
 | T10 | Admin key loss | DEFAULT_ADMIN locked in contract | Multi-sig admin; key rotation procedure | ⚠️ Operational |
 | T11 | ETH stuck in StakingCore | receive() fallback used unexpectedly | receive() counts as deposit; no silent ETH loss | ✅ Mitigated |

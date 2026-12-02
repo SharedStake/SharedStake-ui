@@ -68,7 +68,6 @@ contract ReferralRegistry is AccessControl, ReentrancyGuard {
 
     mapping(address => mapping(address => ReferralRecord)) public records; // referrer => referee => record
     mapping(address => ReferrerStats) public stats;
-    mapping(address => bool) public hasReferred; // referee => true (legacy mirror of `referrerOf`)
     mapping(address => address) public referrerOf; // referee => canonical referrer (first referrer wins)
 
     address public feeToken; // token used for fee payouts (address(0) = stToken shares)
@@ -117,7 +116,6 @@ contract ReferralRegistry is AccessControl, ReentrancyGuard {
         if (isNewReferee) {
             canonicalReferrer = referrer;
             referrerOf[referee] = referrer;
-            hasReferred[referee] = true;
         } else if (canonicalReferrer != referrer) {
             // Ignore attempts to override attribution.
             return;

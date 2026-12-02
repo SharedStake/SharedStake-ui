@@ -81,10 +81,6 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     /// @notice Last reported beacon balance per module — used for delta-only oracle reports.
     mapping(bytes32 => uint256) public moduleBeaconBalance;
 
-    /// @dev Storage placeholders for the removed exit-credit / restore bookkeeping.
-    mapping(bytes32 => uint256) private __deprecated_moduleExitedEtherCredit;
-    mapping(bytes32 => uint256) private __deprecated_moduleAppliedBeaconLosses;
-
     /// @notice Optional per-module limiter config. Disabled if either field is zero.
     mapping(bytes32 => InflowLimitConfig) public moduleInflowLimitConfig;
 
@@ -436,8 +432,7 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     ///      `netLoss`. A loss override never authorises a gain and a gain override never authorises
     ///      a loss. Any accepted loss report clears the loss override; a gain report that uses the
     ///      gain override clears it (`GainOverrideConsumed`).
-    ///      The loss cap is per report (adapters enforce the minimum report interval); the adapters'
-    ///      `maxSlashBps` is no longer used. A zero baseline requires a live GOV gain override for
+    ///      The loss cap is per report (adapters enforce the minimum report interval). A zero baseline requires a live GOV gain override for
     ///      CL recovery when shares exist.
     ///      Fees: an accepted loss adds to `moduleUnrecoveredLoss`; a later booked gain pays that down
     ///      first and only the remainder is passed to fee minting (fees only above the previous high).
