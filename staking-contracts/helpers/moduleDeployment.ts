@@ -156,6 +156,8 @@ export async function registerOrUpdateModule(
     verify?: boolean;
     pauseAfterRegistration?: boolean;
     guardianSigner?: SignerWithAddress;
+    /** First deposit made right after registration (before any pause); also asserted. */
+    seed?: {signer: SignerWithAddress; amountWei: bigint; stToken: any};
   } = {},
 ): Promise<void> {
   // Check if already registered.
@@ -173,16 +175,6 @@ export async function registerOrUpdateModule(
     await waitForMined(router.connect(govSigner).registerModule(moduleId, moduleAddr, mintCapWei));
   }
 
-  if (opts.pauseAfterRegistration) {
-    await pauseModuleAfterRegistrationIfRequested(
-      router,
-      opts.guardianSigner ?? govSigner,
-      moduleId,
-      name,
-      opts.pauseAfterRegistration,
-    );
-  }
-
   if (opts.setDefault) {
     const currentDefault: string = await router.defaultModuleId();
     if (currentDefault !== moduleId) {
@@ -193,6 +185,19 @@ export async function registerOrUpdateModule(
     }
   }
 
+  // Bootstrap the share supply before any pause so the first mint cannot be front-run.
+  if (opts.seed) await seedRouter(router, moduleId, opts.seed, name);
+
+  if (opts.pauseAfterRegistration) {
+    await pauseModuleAfterRegistrationIfRequested(
+      router,
+      opts.guardianSigner ?? govSigner,
+      moduleId,
+      name,
+      opts.pauseAfterRegistration,
+    );
+  }
+
   if (opts.verify) {
     const [verifyAddr] = await router.modules(moduleId);
     if (!verifyAddr || verifyAddr.toLowerCase() !== moduleAddr.toLowerCase()) {
@@ -200,6 +205,26 @@ export async function registerOrUpdateModule(
     }
     console.log(`  [${name}] Registration verified ✓`);
   }
+}
+
+const DEAD_ADDRESS = "0x000000000000000000000000000000000000dEaD";
+
+/** Makes the first deposit (if supply is empty) and asserts dead shares exist and rate is 1.0. */
+export async function seedRouter(
+  router: any,
+  moduleId: string,
+  seed: {signer: SignerWithAddress; amountWei: bigint; stToken: any},
+  name: string,
+): Promise<void> {
+  const {signer, amountWei, stToken} = seed;
+  if ((await stToken.getTotalShares()) === 0n) {
+    console.log(`  [${name}] Seeding router with ${amountWei} wei...`);
+    await waitForMined(router.connect(signer).submitToModule(moduleId, "0x0000000000000000000000000000000000000000", {value: amountWei}));
+  }
+  const dead: bigint = await stToken.sharesOf(DEAD_ADDRESS);
+  if (dead < 1_000_000_000n) throw new Error(`[${name}] Seed check failed: dead shares ${dead} < 1e9`);
+  if ((await stToken.getTotalShares()) === 0n) throw new Error(`[${name}] Seed check failed: no shares`);
+  console.log(`  [${name}] Seed verified (dead shares ${dead}) ✓`);
 }
 
 export async function pauseModuleAfterRegistrationIfRequested(

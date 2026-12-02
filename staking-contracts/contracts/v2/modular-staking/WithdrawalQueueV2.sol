@@ -313,7 +313,9 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
         emit FunderSet(funder, allowed);
     }
 
+    /// @notice GUARDIAN may set pause flags; only GOV may clear them.
     function setPauseFlags(uint256 flags) external onlyRole(GUARDIAN) {
+        if (pauseFlags & ~flags != 0 && !hasRole(GOV, msg.sender)) revert Errors.Unauthorized();
         pauseFlags = flags;
         emit PauseFlagsSet(flags);
     }
@@ -368,7 +370,7 @@ contract WithdrawalQueueV2 is AccessControl, ReentrancyGuard {
     }
 
     function _syncAccounting() private {
-        address syncer = accountingSyncer;
+        address syncer = router != address(0) ? router : accountingSyncer;
         if (syncer != address(0)) {
             IAccountingSyncer(syncer).syncAccounting();
         }

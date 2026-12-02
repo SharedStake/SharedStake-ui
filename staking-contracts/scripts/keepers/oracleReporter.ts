@@ -3,9 +3,9 @@
  * chain and submits a sanity-checked report to OracleAdapter.
  *
  * Uses the standard Beacon REST API (https://ethereum.github.io/beacon-APIs/)
- * — endpoint `GET /eth/v1/beacon/states/head/validators?id=<pubkey>` returns
+ * — endpoint `GET /eth/v1/beacon/states/<finalized-slot>/validators?id=<pubkey>` returns
  * each validator's effective balance and status. We sum the balances of all
- * configured pubkeys and report `(numActive, totalBalance, timestamp)` to
+ * configured pubkeys and report `(appeared, totalBalance, cumulativeReceived, refTimestamp)` to
  * the adapter.
  *
  * Usage:
@@ -16,6 +16,7 @@
  * Required env vars:
  *   BEACON_API_URL              Beacon node REST endpoint (e.g. https://...)
  *   ORACLE_ADAPTER_ADDRESS      OracleAdapter deployment address
+ *   MODULE_ADDRESS              ValidatorModule address (credential binding, cumulativeReceived)
  *   SUBMITTER_PRIVATE_KEY       Private key of SUBMITTER role-holder
  *   VALIDATOR_PUBKEYS           Comma-separated 0x-prefixed validator pubkeys
  *
@@ -34,7 +35,7 @@ import {ethers} from "ethers";
 const ORACLE_ADAPTER_ABI = [
   "function lastReportTime() view returns (uint256)",
   "function maxStalenessSeconds() view returns (uint256)",
-  "function submitReport(uint256 beaconValidators, uint256 beaconBalance, uint256 reportTimestamp)",
+  "function submitReport(uint256 beaconValidators, uint256 beaconBalance, uint256 cumulativeReceived, uint256 reportTimestamp)",
   "function SUBMITTER() view returns (bytes32)",
   "function hasRole(bytes32 role, address account) view returns (bool)",
 ];
@@ -45,6 +46,15 @@ const GAS_ORACLE_REPORT = 200_000n;
 
 // Timeout for Beacon API HTTP fetches. Without this, a hung beacon node would
 // stall the keeper indefinitely.
+const MODULE_ABI = [
+  "function expectedWithdrawalCredentials() view returns (bytes32)",
+  "function totalReceived() view returns (uint256)",
+  "function bufferedEther() view returns (uint256)",
+  "function uncreditedEther() view returns (uint256)",
+];
+
+const SECONDS_PER_SLOT = 12;
+
 const BEACON_API_TIMEOUT_MS = 10_000;
 
 /**
@@ -71,12 +81,14 @@ interface ValidatorInfo {
   pubkey: string;
   balanceGwei: bigint;
   status: string;
+  withdrawalCredentials: string;
 }
 
 export interface Config {
   beaconApi: string;
   rpcUrl: string;
   oracleAddress: string;
+  moduleAddress: string;
   privateKey: string;
   pubkeys: string[];
   dryRun: boolean;
@@ -110,6 +122,7 @@ function loadConfig(): Config {
     beaconApi: required("BEACON_API_URL").replace(/\/+$/, ""),
     rpcUrl: process.env.RPC_URL ?? process.env.PROVIDER_URL ?? required("RPC_URL"),
     oracleAddress: required("ORACLE_ADAPTER_ADDRESS"),
+    moduleAddress: required("MODULE_ADDRESS"),
     privateKey: required("SUBMITTER_PRIVATE_KEY"),
     pubkeys,
     dryRun,
@@ -121,23 +134,24 @@ function loadConfig(): Config {
   };
 }
 
-function isActiveStatus(status: string): boolean {
+// Kept for callers that still classify statuses; the report itself counts every status.
+export function isActiveStatus(status: string): boolean {
   // Beacon API status is one of: pending_initialized, pending_queued,
   // active_ongoing, active_exiting, active_slashed, exited_unslashed,
   // exited_slashed, withdrawal_possible, withdrawal_done.
   return status.startsWith("active_") || status === "withdrawal_possible";
 }
 
-async function fetchValidatorInfo(beaconApi: string, pubkey: string): Promise<ValidatorInfo | null> {
-  // /eth/v1/beacon/states/head/validators?id=<pubkey> returns array of validators.
-  const url = `${beaconApi}/eth/v1/beacon/states/head/validators?id=${encodeURIComponent(pubkey)}`;
+async function fetchValidatorInfo(beaconApi: string, pubkey: string, stateId: string): Promise<ValidatorInfo | null> {
+  // /eth/v1/beacon/states/<slot>/validators?id=<pubkey> returns array of validators.
+  const url = `${beaconApi}/eth/v1/beacon/states/${stateId}/validators?id=${encodeURIComponent(pubkey)}`;
   const res = await fetchWithTimeout(url, BEACON_API_TIMEOUT_MS);
   if (!res.ok) {
     if (res.status === 404) return null;
     throw new Error(`beacon API ${res.status}: ${await res.text()}`);
   }
   const json = (await res.json()) as {
-    data?: Array<{balance: string; status: string; validator: {pubkey: string}}>;
+    data?: Array<{balance: string; status: string; validator: {pubkey: string; withdrawal_credentials: string}}>;
   };
   if (!json.data || json.data.length === 0) return null;
 
@@ -151,7 +165,32 @@ async function fetchValidatorInfo(beaconApi: string, pubkey: string): Promise<Va
     pubkey: entry.validator.pubkey,
     balanceGwei,
     status: entry.status,
+    withdrawalCredentials: entry.validator.withdrawal_credentials,
   };
+}
+
+/** Shared reference slot: the latest finalized state, so every reporter reads the same snapshot. */
+async function fetchReferenceSlot(beaconApi: string): Promise<{slot: bigint; timestamp: number}> {
+  const g = await fetchWithTimeout(`${beaconApi}/eth/v1/beacon/genesis`, BEACON_API_TIMEOUT_MS);
+  if (!g.ok) throw new Error(`beacon genesis ${g.status}`);
+  const genesisTime = BigInt(((await g.json()) as {data: {genesis_time: string}}).data.genesis_time);
+  const h = await fetchWithTimeout(`${beaconApi}/eth/v1/beacon/headers/finalized`, BEACON_API_TIMEOUT_MS);
+  if (!h.ok) throw new Error(`beacon finalized header ${h.status}`);
+  const slot = BigInt(((await h.json()) as {data: {header: {message: {slot: string}}}}).data.header.message.slot);
+  return {slot, timestamp: Number(genesisTime + slot * BigInt(SECONDS_PER_SLOT))};
+}
+
+/** Latest execution block whose timestamp is <= ts (binary search). */
+async function blockAtOrBefore(provider: ethers.JsonRpcProvider, ts: number): Promise<number> {
+  let lo = 0;
+  let hi = await provider.getBlockNumber();
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const b = await provider.getBlock(mid);
+    if (b && b.timestamp <= ts) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
 }
 
 async function sleep(ms: number) {
@@ -175,29 +214,43 @@ export async function reportOnce(cfg: Config) {
     return;
   }
 
+  const ref = await fetchReferenceSlot(cfg.beaconApi);
+  const stateId = ref.slot.toString();
+  const refBlock = await blockAtOrBefore(provider, ref.timestamp);
+  const module = new ethers.Contract(cfg.moduleAddress, MODULE_ABI, provider);
+  const expectedCreds: string = (await module.expectedWithdrawalCredentials({blockTag: refBlock})).toLowerCase();
+
+  // Appeared = this module's pubkeys known to the beacon in any status, with matching 0x01 credentials.
   let totalBalanceGwei = 0n;
-  let activeCount = 0;
+  let appeared = 0;
   for (const pk of cfg.pubkeys) {
-    const info = await fetchValidatorInfo(cfg.beaconApi, pk);
+    const info = await fetchValidatorInfo(cfg.beaconApi, pk, stateId);
     if (!info) {
       console.warn(`[oracle] validator ${pk} not found on beacon; skipping`);
       continue;
     }
-    console.log(`[oracle] ${pk.slice(0, 14)}… balance=${info.balanceGwei} Gwei status=${info.status}`);
-    if (isActiveStatus(info.status)) {
-      totalBalanceGwei += info.balanceGwei;
-      activeCount += 1;
+    if (!info.withdrawalCredentials.startsWith("0x01") || info.withdrawalCredentials.toLowerCase() !== expectedCreds) {
+      console.warn(`[oracle] validator ${pk} credentials do not match this module; skipping`);
+      continue;
     }
+    console.log(`[oracle] ${pk.slice(0, 14)}… balance=${info.balanceGwei} Gwei status=${info.status}`);
+    appeared += 1;
+    totalBalanceGwei += info.balanceGwei; // exited validators report 0
   }
 
-  if (activeCount === 0) {
-    console.log("[oracle] no active validators yet; skipping report");
-    return;
-  }
+  // Cumulative ETH that reached the module from outside receiveDeposit, as of the reference block.
+  const [recv, buffered, uncredited, bal] = await Promise.all([
+    module.totalReceived({blockTag: refBlock}) as Promise<bigint>,
+    module.bufferedEther({blockTag: refBlock}) as Promise<bigint>,
+    module.uncreditedEther({blockTag: refBlock}) as Promise<bigint>,
+    provider.getBalance(cfg.moduleAddress, refBlock),
+  ]);
+  const unabsorbed = bal > buffered + uncredited ? bal - buffered - uncredited : 0n;
+  const cumulativeReceived = recv + unabsorbed;
 
   const totalBalanceWei = totalBalanceGwei * 10n ** 9n;
   console.log(
-    `[oracle] reporting validators=${activeCount}, total=${ethers.formatEther(totalBalanceWei)} ETH, ts=${now}`,
+    `[oracle] reporting validators=${appeared}, total=${ethers.formatEther(totalBalanceWei)} ETH, cumulativeReceived=${ethers.formatEther(cumulativeReceived)} ETH, refSlot=${stateId}, ts=${ref.timestamp}`,
   );
 
   if (cfg.dryRun) {
@@ -209,7 +262,7 @@ export async function reportOnce(cfg: Config) {
   let backoff = cfg.initialBackoffMs;
   while (attempt < cfg.maxRetries) {
     try {
-      const tx = await adapter.submitReport(activeCount, totalBalanceWei, now, {gasLimit: GAS_ORACLE_REPORT});
+      const tx = await adapter.submitReport(appeared, totalBalanceWei, cumulativeReceived, ref.timestamp, {gasLimit: GAS_ORACLE_REPORT});
       console.log(`[oracle] tx submitted: ${tx.hash} (gasLimit=${GAS_ORACLE_REPORT})`);
       const rcpt = await tx.wait();
       console.log(`[oracle] confirmed in block ${rcpt?.blockNumber}`);

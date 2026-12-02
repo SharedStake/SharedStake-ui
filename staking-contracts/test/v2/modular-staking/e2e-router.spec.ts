@@ -105,9 +105,10 @@ describe("StakingRouter E2E (SharedStake V2 modular)", () => {
   // ── Step 1: Alice deposits ──────────────────────────────────────────────────
   it("Step 1: Alice deposits 10 ETH via the router (1:1 bootstrap)", async () => {
     await router.connect(alice).submit(ZeroAddress, {value: parseEther("10")});
-    expect(await stToken.sharesOf(alice.address)).to.equal(parseEther("10"));
+    // First mint carves 1e9 dead shares out of the 10 ETH (rate stays 1.0).
+    expect(await stToken.sharesOf(alice.address)).to.equal(parseEther("10") - 1_000_000_000n);
     expect(await stToken.totalPooledEther()).to.equal(parseEther("10"));
-    expect(await stToken.balanceOf(alice.address)).to.equal(parseEther("10"));
+    expect(await stToken.balanceOf(alice.address)).to.equal(parseEther("10") - 1_000_000_000n);
     expect(await validatorModule.bufferedEther()).to.equal(parseEther("10"));
   });
 

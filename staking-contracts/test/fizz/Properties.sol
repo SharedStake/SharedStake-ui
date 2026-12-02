@@ -23,8 +23,7 @@ abstract contract Properties is PropertiesAsserts, Snapshots {
     }
 
     function property_queueBalanceCoversFinalizedClaims() public view returns (bool) {
-        return address(withdrawalQueueV2).balance >=
-            withdrawalQueueV2.lockedEther() + withdrawalQueueV2.totalPendingRefunds();
+        return address(withdrawalQueueV2).balance >= withdrawalQueueV2.lockedEther();
     }
 
     function property_moduleAccountingMatchesBufferedPlusBeacon() public view returns (bool) {

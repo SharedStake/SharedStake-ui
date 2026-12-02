@@ -218,6 +218,29 @@ async function main() {
     }
   }
 
+  // Queue wiring: router set, module is an allowlisted funder and points at the queue.
+  const vmDeployment = deployments.ValidatorModule;
+  if (stakingRouterDeployment?.address && withdrawalQueueDeployment?.address && vmDeployment?.address) {
+    const queue = await ethers.getContractAt("WithdrawalQueueV2", withdrawalQueueDeployment.address);
+    if ((await queue.router()).toLowerCase() !== stakingRouterDeployment.address.toLowerCase()) {
+      configFailures.push(`WithdrawalQueueV2.router is ${await queue.router()}; expected ${stakingRouterDeployment.address}`);
+    }
+    if (!(await queue.isFunder(vmDeployment.address))) {
+      configFailures.push(`WithdrawalQueueV2.isFunder(ValidatorModule ${vmDeployment.address}) is false`);
+    }
+    const vm = await ethers.getContractAt("ValidatorModule", vmDeployment.address);
+    if ((await vm.withdrawalQueue()).toLowerCase() !== withdrawalQueueDeployment.address.toLowerCase()) {
+      configFailures.push(`ValidatorModule.withdrawalQueue is ${await vm.withdrawalQueue()}; expected ${withdrawalQueueDeployment.address}`);
+    }
+    // Bootstrap: dead shares must exist (router seeded before any pause).
+    const stDeployment = deployments.StToken;
+    if (stDeployment?.address) {
+      const st = await ethers.getContractAt("StToken", stDeployment.address);
+      const dead = await st.sharesOf("0x000000000000000000000000000000000000dEaD");
+      if (dead < 1_000_000_000n) configFailures.push(`StToken dead shares ${dead} < 1e9; router was not seeded`);
+    }
+  }
+
   // Withdrawal credentials are derived from the module address; assert nothing else is in effect.
   for (const moduleName of ["ValidatorModule", "DVTModule"]) {
     const moduleDeployment = deployments[moduleName];

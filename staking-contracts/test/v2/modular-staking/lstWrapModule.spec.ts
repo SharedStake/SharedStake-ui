@@ -67,8 +67,8 @@ describe("LSTWrapModule (standalone)", () => {
 
     const sharesAfter = await stToken.sharesOf(alice.address);
     expect(sharesAfter - sharesBefore).to.be.gt(0n);
-    // 1:1 oracle, fresh module → exactly 1e18 shares minted.
-    expect(sharesAfter - sharesBefore).to.equal(parseEther("1"));
+    // 1:1 oracle, fresh module → 1e18 shares minted, 1e9 of them carved out to the dead address.
+    expect(sharesAfter - sharesBefore).to.equal(parseEther("1") - 1_000_000_000n);
 
     expect(await lstModule.lstHeld()).to.equal(parseEther("1"));
     expect(await lstToken.balanceOf(lstModule.target)).to.equal(parseEther("1"));
@@ -89,10 +89,11 @@ describe("LSTWrapModule (standalone)", () => {
     // Shares burned.
     expect(await stToken.sharesOf(alice.address)).to.be.lt(sharesBefore);
     // Module fully drained of LST.
-    expect(await lstModule.lstHeld()).to.equal(0n);
-    expect(await lstToken.balanceOf(lstModule.target)).to.equal(0n);
-    // Alice received her LST back.
-    expect(await lstToken.balanceOf(alice.address)).to.equal(lstBalanceBefore + parseEther("1"));
+    // Module keeps the LST backing the 1e9 dead shares.
+    expect(await lstModule.lstHeld()).to.equal(1_000_000_000n);
+    expect(await lstToken.balanceOf(lstModule.target)).to.equal(1_000_000_000n);
+    // Alice received her LST back (minus the dead-share carve-out).
+    expect(await lstToken.balanceOf(alice.address)).to.equal(lstBalanceBefore + parseEther("1") - 1_000_000_000n);
   });
 
   it("unwrapLST requires stToken approval before the module can burn shares", async () => {

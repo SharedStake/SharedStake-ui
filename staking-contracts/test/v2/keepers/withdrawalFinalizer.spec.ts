@@ -44,6 +44,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
   return {
     rpcUrl: "http://localhost:8545",
     queueAddress: uniqueQueueAddress(),
+    moduleAddress: "0x00000000000000000000000000000000000000b2",
     privateKey: "0x" + "1".repeat(64),
     dryRun: false,
     watch: false,
@@ -80,6 +81,7 @@ describe("keepers/withdrawalFinalizer", () => {
     it("throws when the guardian does not hold the role", async () => {
       const queue = makeFakeContract({
         GUARDIAN: async () => GUARDIAN_ROLE,
+        FINALIZER: async () => GUARDIAN_ROLE,
         hasRole: async () => false,
       });
       let threw = false;
@@ -87,7 +89,7 @@ describe("keepers/withdrawalFinalizer", () => {
         await verifyGuardianRole(queue, GUARDIAN_ADDR);
       } catch (err) {
         threw = true;
-        expect((err as Error).message).to.contain("does not hold the GUARDIAN role");
+        expect((err as Error).message).to.contain("does not hold the GUARDIAN or FINALIZER role");
       }
       expect(threw, "expected verifyGuardianRole to throw").to.equal(true);
     });
@@ -101,7 +103,7 @@ describe("keepers/withdrawalFinalizer", () => {
      */
     function wire(cfg: Config, contractMethods: Record<string, unknown>, balanceWei: bigint) {
       createdLocks.push(lockPathFor(cfg.queueAddress));
-      const queue = makeFakeContract(contractMethods, cfg.queueAddress);
+      const queue = makeFakeContract({fundWithdrawals: async () => makeFakeTx(), ...contractMethods}, cfg.queueAddress);
       restore = patchEthers({
         JsonRpcProvider: function () {
           return makeFakeProvider(balanceWei);
@@ -160,37 +162,6 @@ describe("keepers/withdrawalFinalizer", () => {
       expect(queue.__calls.getRequest.length).to.equal(0);
     });
 
-    it("throws when the guardian ETH balance is insufficient", async () => {
-      const cfg = makeConfig();
-      // One pending request needing 10 ETH, but guardian holds only 1 ETH.
-      const queue = wire(
-        cfg,
-        {
-          lastFinalizedRequestId: async () => 0n,
-          nextRequestId: async () => 2n,
-          getRequest: async () => ({
-            owner: GUARDIAN_ADDR,
-            stShares: ethers.parseEther("10"),
-            ethAmount: ethers.parseEther("10"),
-            finalized: false,
-            claimed: false,
-          }),
-          finalize: async () => makeFakeTx(),
-        },
-        ethers.parseEther("1"),
-      );
-
-      let threw = false;
-      try {
-        await finalizeOnce(cfg);
-      } catch (err) {
-        threw = true;
-        expect((err as Error).message).to.contain("guardian balance");
-      }
-      expect(threw, "expected finalizeOnce to throw on insufficient balance").to.equal(true);
-      expect(queue.__calls.finalize.length).to.equal(0);
-    });
-
     it("in dry-run logs and returns without submitting finalize()", async () => {
       const cfg = makeConfig({dryRun: true});
       // One pending request needing 5 ETH; guardian holds 100 ETH (sufficient).
@@ -218,22 +189,21 @@ describe("keepers/withdrawalFinalizer", () => {
       expect(queue.__calls.finalize.length).to.equal(0);
     });
 
-    it("submits finalize() with the correct ETH value when not in dry-run", async () => {
+    it("funds withdrawals first, then submits a non-payable finalize()", async () => {
       const cfg = makeConfig({dryRun: false});
-      // Two pending requests: 3 ETH + 7 ETH = 10 ETH total; finalize to id 2.
-      const ethA = ethers.parseEther("3");
-      const ethB = ethers.parseEther("7");
       const queue = wire(
         cfg,
         {
           lastFinalizedRequestId: async () => 0n,
           nextRequestId: async () => 3n,
-          getRequest: async (id: bigint) => ({
+          getRequest: async () => ({
             owner: GUARDIAN_ADDR,
             stShares: 0n,
-            ethAmount: id === 1n ? ethA : ethB,
+            ethAmount: 0n,
+            requestedAt: 1n,
             finalized: false,
             claimed: false,
+            ethCap: ethers.parseEther("5"),
           }),
           finalize: async () => makeFakeTx(),
         },
@@ -242,10 +212,11 @@ describe("keepers/withdrawalFinalizer", () => {
 
       await finalizeOnce(cfg);
 
+      expect(queue.__calls.fundWithdrawals.length).to.equal(1);
       expect(queue.__calls.finalize.length).to.equal(1);
-      const [lastRequestId, txOpts] = queue.__calls.finalize[0] as [bigint, {value: bigint}];
+      const [lastRequestId, txOpts] = queue.__calls.finalize[0] as [bigint, {value?: bigint}];
       expect(lastRequestId).to.equal(2n);
-      expect(txOpts.value).to.equal(ethA + ethB);
+      expect(txOpts.value).to.equal(undefined);
     });
   });
 });

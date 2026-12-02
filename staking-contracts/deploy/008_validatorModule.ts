@@ -1,6 +1,6 @@
 import {DeployFunction} from "hardhat-deploy/types";
 import Ship from "../utils/ship";
-import {StakingRouter__factory, ValidatorModule__factory} from "../types";
+import {StakingRouter__factory, StToken__factory, ValidatorModule__factory, WithdrawalQueueV2__factory} from "../types";
 import type {ValidatorModule} from "../types";
 import {
   allowlistModuleCodeHash,
@@ -13,6 +13,7 @@ import {
   registerOrUpdateModule,
   resolveBeaconDeposit,
   assertDerivedWithdrawalCredentials,
+  waitForMined,
 } from "../helpers/moduleDeployment";
 import {resolveGovernanceAddress, resolveNodeOperatorAddress} from "../helpers/governance";
 
@@ -85,6 +86,8 @@ const func: DeployFunction = async hre => {
   const moduleCodeHash = await validatorModule.implementationCodeHash();
   await allowlistModuleCodeHash(router, moduleType, moduleCodeHash, govSigner, "ValidatorModule");
   await enableCodeHashAllowlistEnforcement(router, govSigner);
+  const stToken = await connect(StToken__factory);
+  const seedEth = process.env.V2_BOOTSTRAP_SEED_ETH ?? "0.01";
   await registerOrUpdateModule(
     router,
     govSigner,
@@ -92,8 +95,27 @@ const func: DeployFunction = async hre => {
     proxyAddress,
     mintCapWei,
     "ValidatorModule",
-    {setDefault: true, verify: true, pauseAfterRegistration, guardianSigner: govSigner},
+    {setDefault: true, verify: true, pauseAfterRegistration, guardianSigner: govSigner,
+      seed: {signer: accounts.deployer, amountWei: hre.ethers.parseEther(seedEth), stToken}},
   );
+
+  // Queue wiring: the module funds the queue (allowlisted funder) and the queue reads the router.
+  const queueDeployment = await hre.deployments.getOrNull("WithdrawalQueueV2");
+  if (queueDeployment) {
+    const queue = WithdrawalQueueV2__factory.connect(queueDeployment.address, accounts.deployer);
+    if (!(await queue.isFunder(proxyAddress))) {
+      console.log("  Allowlisting ValidatorModule as WithdrawalQueueV2 funder...");
+      await waitForMined(queue.connect(govSigner).setFunder(proxyAddress, true));
+    }
+    if ((await queue.router()).toLowerCase() !== routerAddress.toLowerCase()) {
+      console.log("  Setting WithdrawalQueueV2 router...");
+      await waitForMined(queue.connect(govSigner).setRouter(routerAddress));
+    }
+    if ((await validatorModule.withdrawalQueue()).toLowerCase() !== queueDeployment.address.toLowerCase()) {
+      console.log("  Setting ValidatorModule withdrawal queue...");
+      await waitForMined(validatorModule.connect(govSigner).setWithdrawalQueue(queueDeployment.address));
+    }
+  }
 
   // Withdrawal credentials are derived from the module address (no setter); verify only.
   await assertDerivedWithdrawalCredentials(validatorModule);

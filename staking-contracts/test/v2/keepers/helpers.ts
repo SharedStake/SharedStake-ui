@@ -90,6 +90,7 @@ export function makeFakeProvider(
   return {
     getBalance: async () => balanceWei,
     getBlock: async () => ({timestamp: latestBlockTimestamp}),
+    getBlockNumber: async () => 100,
   };
 }
 

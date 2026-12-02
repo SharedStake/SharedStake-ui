@@ -137,7 +137,6 @@ abstract contract Base is StringUtils, Clamp, Deployer, Math {
         stakingRouter.setDefaultModule(SOLO);
         validatorModule.grantRole(ORACLE_ROLE, oracle);
         validatorModule.grantRole(NODE_OPERATOR_ROLE, nodeOperator);
-        validatorModule.setExpectedWithdrawalCredentials(expectedWithdrawalCredentials);
         vm.stopPrank();
 
         setupActors();

@@ -235,7 +235,8 @@ describe("StakingRouter", () => {
 
     it("routes 1 ETH to default module, mints 1:1 shares (bootstrap)", async () => {
       await router.connect(alice).submit(ZeroAddress, {value: parseEther("1")});
-      expect(await stToken.sharesOf(alice.address)).to.equal(parseEther("1"));
+      // 1e9 shares of the first mint are carved out to the dead address.
+      expect(await stToken.sharesOf(alice.address)).to.equal(parseEther("1") - 1_000_000_000n);
       expect(await stToken.totalPooledEther()).to.equal(parseEther("1"));
       expect(await mod1.bufferedEther()).to.equal(parseEther("1"));
     });
@@ -253,7 +254,7 @@ describe("StakingRouter", () => {
         .to.emit(router, "DepositAttributed")
         .withArgs(SOLO, alice.address, SOURCE_A, amount, amount, bob.address);
 
-      expect(await stToken.sharesOf(alice.address)).to.equal(amount);
+      expect(await stToken.sharesOf(alice.address)).to.equal(amount - 1_000_000_000n);
       expect(await stToken.totalPooledEther()).to.equal(amount);
       expect(await mod1.bufferedEther()).to.equal(amount);
     });
@@ -319,7 +320,7 @@ describe("StakingRouter", () => {
       });
 
       expect(attributionLogs.length).to.equal(0);
-      expect(await stToken.sharesOf(alice.address)).to.equal(amount);
+      expect(await stToken.sharesOf(alice.address)).to.equal(amount - 1_000_000_000n);
       expect(await stToken.totalPooledEther()).to.equal(amount);
       expect(await mod1.bufferedEther()).to.equal(amount);
     });
@@ -386,7 +387,7 @@ describe("StakingRouter", () => {
 
       expect(await mod2.bufferedEther()).to.equal(amount);
       expect(await mod1.bufferedEther()).to.equal(0n);
-      expect(await stToken.sharesOf(alice.address)).to.equal(amount);
+      expect(await stToken.sharesOf(alice.address)).to.equal(amount - 1_000_000_000n);
     });
 
     it("reverts on unregistered module id", async () => {
@@ -1055,8 +1056,8 @@ describe("StakingRouter", () => {
       const minted = sharesAfter - sharesBefore;
 
       expect(minted).to.be.gt(0n);
-      // 1:1 oracle, fresh module, no rebases → expect exactly 1e18 shares.
-      expect(minted).to.equal(parseEther("1"));
+      // 1:1 oracle, fresh module, no rebases → 1e18 shares, 1e9 carved out to the dead address.
+      expect(minted).to.equal(parseEther("1") - 1_000_000_000n);
       expect(await lstModule.lstHeld()).to.equal(parseEther("1"));
       expect(await lstToken.balanceOf(lstModule.target)).to.equal(parseEther("1"));
       expect(await stToken.totalPooledEther()).to.equal(totalPooledBefore + parseEther("1"));
@@ -1078,15 +1079,17 @@ describe("StakingRouter", () => {
       const sharesAfter = await stToken.sharesOf(alice.address);
       expect(sharesAfter).to.be.lt(sharesBefore);
       // Module's LST balance returns to 0.
-      expect(await lstModule.lstHeld()).to.equal(0n);
-      expect(await lstToken.balanceOf(lstModule.target)).to.equal(0n);
-      // Alice gets her LST back.
-      expect(await lstToken.balanceOf(alice.address)).to.equal(lstBalanceBefore + parseEther("1"));
+      // Module keeps the LST backing the 1e9 dead shares.
+      expect(await lstModule.lstHeld()).to.equal(1_000_000_000n);
+      expect(await lstToken.balanceOf(lstModule.target)).to.equal(1_000_000_000n);
+      // Alice gets her LST back (minus the dead-share carve-out).
+      expect(await lstToken.balanceOf(alice.address)).to.equal(lstBalanceBefore + parseEther("1") - 1_000_000_000n);
     });
 
     it("withdrawal queue syncs LST depeg accounting before request-time share math", async () => {
-      await lstModule.connect(alice).wrapLST(parseEther("2"), alice.address);
-      expect(await stToken.totalPooledEther()).to.equal(parseEther("2"));
+      // Wrap 1e9 extra so alice holds exactly 2e18 shares after the dead-share carve-out.
+      await lstModule.connect(alice).wrapLST(parseEther("2") + 1_000_000_000n, alice.address);
+      expect(await stToken.totalPooledEther()).to.equal(parseEther("2") + 1_000_000_000n);
 
       const WithdrawalQueueV2 = await ethers.getContractFactory("WithdrawalQueueV2");
       const queue = await WithdrawalQueueV2.deploy(stToken.target, gov.address);
@@ -1098,8 +1101,8 @@ describe("StakingRouter", () => {
 
       const request = await queue.getRequest(1);
       expect(request.ethCap).to.equal(parseEther("1"));
-      expect(await stToken.totalPooledEther()).to.equal(parseEther("1"));
-      expect(await router.moduleAccountedEth(LST_MOD)).to.equal(parseEther("1"));
+      expect(await stToken.totalPooledEther()).to.equal(parseEther("1") + 500_000_000n);
+      expect(await router.moduleAccountedEth(LST_MOD)).to.equal(parseEther("1") + 500_000_000n);
     });
 
     it("mint cap exceeded reverts with MintCapExceeded", async () => {

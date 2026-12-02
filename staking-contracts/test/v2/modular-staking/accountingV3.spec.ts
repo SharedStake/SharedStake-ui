@@ -8,7 +8,7 @@ import {expect} from "chai";
 import {parseEther as E, ZeroAddress} from "ethers";
 import {Ctx, setupAccounting, TOL} from "./helpers/accountingV3";
 
-const near = (x: bigint, y: bigint, tol = TOL) => expect(x > y ? x - y : y - x <= tol, `${x} vs ${y}`).to.eq(true);
+const near = (x: bigint, y: bigint, tol = TOL) => expect((x > y ? x - y : y - x) <= tol, `${x} vs ${y}`).to.eq(true);
 const bal = (a: string) => ethers.provider.getBalance(a);
 
 describe("accounting V3 (stages 1-2)", function () {
@@ -151,7 +151,8 @@ describe("accounting V3 (stages 1-2)", function () {
     const before = await bal(c.recipient.address);
     await c.queue.connect(c.a).claimWithdrawal(ids[0], c.recipient.address);
     near((await bal(c.recipient.address)) - before, E("45"));
-    near(await c.st.balanceOf(c.b.address), E("45") - base, 2n * TOL);
+    // b holds 50 - base of the 100 shares; after a 10% loss it is worth 90% of that
+    near(await c.st.balanceOf(c.b.address), ((E("50") - base) * 9n) / 10n, 2n * TOL);
     await c.assertI1();
   });
 
@@ -176,6 +177,7 @@ describe("accounting V3 (stages 1-2)", function () {
     // an expired override does not apply
     await c.router.connect(c.gov).setLossOverride(c.moduleId, E("10"), (await ethers.provider.getBlock("latest"))!.timestamp + 100);
     await network.provider.send("evm_increaseTime", [1000]);
+    await network.provider.send("evm_mine", []); // report() pins next timestamp to latest + 10, so mine first
     await expect(c.report(2, E("47"), 0n), "expired override").to.be.reverted;
     // a loss within the cap needs no override
     await c.report(2, E("50"), 0n);
