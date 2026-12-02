@@ -37,10 +37,16 @@ abstract contract Base is StringUtils, Clamp, Deployer, Math {
     address internal nodeOperator = address(0xB0B);
     address internal treasury = address(0x7EEA5);
     address internal operator = address(0x0FEE);
-    bytes32 internal expectedWithdrawalCredentials = keccak256("FIZZ_WITHDRAWAL_CREDENTIALS");
 
     struct Ghosts {
         uint256 totalDeposited;
+        uint256 successfulSubmits;
+        uint256 successfulFundingCalls;
+        uint256 totalFunded;
+        uint256 successfulRequestCalls;
+        uint256 successfulFinalizeCalls;
+        uint256 successfulClaimCalls;
+        uint256 totalPaidToRequesters;
         uint256 validatorsPushed;
         uint256 successfulReports;
         uint256 withdrawalRequests;
@@ -73,6 +79,10 @@ abstract contract Base is StringUtils, Clamp, Deployer, Math {
         vm.startPrank(admin);
         _;
         vm.stopPrank();
+    }
+
+    function reachabilityCounters() external view returns (Ghosts memory) {
+        return ghosts;
     }
 
     function setup() internal {
@@ -135,6 +145,9 @@ abstract contract Base is StringUtils, Clamp, Deployer, Math {
         stakingRouter.setFeeController(address(feeController));
         stakingRouter.registerModule(SOLO, address(validatorModule), 0);
         stakingRouter.setDefaultModule(SOLO);
+        validatorModule.setWithdrawalQueue(address(withdrawalQueueV2));
+        withdrawalQueueV2.setRouter(address(stakingRouter));
+        withdrawalQueueV2.setFunder(address(validatorModule), true);
         validatorModule.grantRole(ORACLE_ROLE, oracle);
         validatorModule.grantRole(NODE_OPERATOR_ROLE, nodeOperator);
         vm.stopPrank();
@@ -185,7 +198,7 @@ abstract contract Base is StringUtils, Clamp, Deployer, Math {
 
     function withdrawalCredentialsBytes() internal view returns (bytes memory out) {
         out = new bytes(32);
-        bytes32 value = expectedWithdrawalCredentials;
+        bytes32 value = validatorModule.expectedWithdrawalCredentials();
         assembly {
             mstore(add(out, 32), value)
         }

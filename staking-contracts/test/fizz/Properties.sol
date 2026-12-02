@@ -6,6 +6,18 @@ import {Snapshots} from "./Snapshots.sol";
 import {PropertiesAsserts} from "./utils/PropertiesAsserts.sol";
 
 abstract contract Properties is PropertiesAsserts, Snapshots {
+    // This fixture registers one validator module and no LST modules (LST sum = 0).
+    function property_pooledMatchesBacking() public view returns (bool) {
+        uint256 backing = validatorModule.bufferedEther()
+            + stakingRouter.moduleBeaconBalance(SOLO)
+            + withdrawalQueueV2.fundedEther();
+        return stToken.totalPooledEther() == backing;
+    }
+
+    function property_noOverClaim() public view returns (bool) {
+        return ghosts.totalPaidToRequesters <= ghosts.totalDeposited;
+    }
+
     function property_totalSupplyEqualsTotalPooled() public view returns (bool) {
         uint256 totalPooled = stToken.totalPooledEther();
         uint256 pooledByShares = stToken.getPooledEthByShares(stToken.getTotalShares());
@@ -17,7 +29,8 @@ abstract contract Properties is PropertiesAsserts, Snapshots {
         uint256 nextId = withdrawalQueueV2.nextRequestId();
         for (uint256 id = 1; id < nextId; id++) {
             WithdrawalQueueV2.WithdrawalRequest memory req = withdrawalQueueV2.getRequest(id);
-            if (!req.claimed) sum += req.ethAmount;
+            if (!req.finalized) sum += req.ethCap;
+            else if (!req.claimed) sum += req.ethAmount;
         }
         return withdrawalQueueV2.totalUnclaimedEther() == sum;
     }

@@ -58,3 +58,30 @@ Recommended order:
 8. `utils/` when you need to understand helper behavior or mocks
 9. `FuzzTester.sol`
 10. `FoundryTester.sol`
+
+## ABI repair and reachability
+
+The fixture wires the module as the queue's allowlisted funder and the router as
+its accounting/report-time source. Beacon deposits use module-derived withdrawal
+credentials and reserve unfunded queue demand. Reports use the cumulative appeared
+validator count, cumulative received ETH, and a strictly increasing reference time;
+large loss reports use a guardian override. Funding moves real module buffer ETH;
+finalization sends no ETH and only selects funded requests older than the report.
+The removed refund endpoints are no longer exposed.
+
+`reachabilityCounters()` exposes success-only ghost counters for the handlers.
+No counter increments on a precondition return or revert. Claim ghosts measure the
+recipient's actual ETH balance increase, and inflows count only successful router
+deposits, never `vm.deal` itself. This fixture has one validator module and no LST
+modules, so the LST contribution to the pooled backing identity is zero.
+
+```bash
+FOUNDRY_PROFILE=fuzz ~/.foundry/bin/forge test --match-test test_sequence -vv
+FOUNDRY_PROFILE=fuzz ~/.foundry/bin/forge test --match-test testFuzz_reachability
+```
+
+The first command prints counters after a complete deposit/report/request/fund/
+report/finalize/claim sequence; the second fuzzes that lifecycle and requires every
+path to succeed. The pooled identity and no-over-claim are checked after each
+accounting transition. Existing properties are also checked in a separate pending
+request sequence so an all-claimed endpoint cannot hide an intermediate failure.
