@@ -35,6 +35,19 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
     const vmAddr = await vm.getAddress();
     await donor.sendTransaction({to: vmAddr, value: E("1")});
 
+    // Even a covering override cannot book CL value before bootstrap.
+    const now = (await ethers.provider.getBlock("latest"))!.timestamp;
+    await router.connect(gov).setLossOverride(SOLO, E("2"), now + 86400);
+    await network.provider.send("hardhat_impersonateAccount", [vmAddr]);
+    const moduleBalance = await ethers.provider.getBalance(vmAddr);
+    await network.provider.send("hardhat_setBalance", [vmAddr, "0x56BC75E2D63100000"]);
+    const moduleSigner = await ethers.getSigner(vmAddr);
+    const ref = (await ethers.provider.getBlock("latest"))!.timestamp;
+    await expect(router.connect(moduleSigner).reportModuleBeaconBalance(SOLO, E("1"), E("1"), ref))
+      .to.be.revertedWithCustomError(router, "BeaconBaselineNotInitialized");
+    await network.provider.send("hardhat_stopImpersonatingAccount", [vmAddr]);
+    await network.provider.send("hardhat_setBalance", [vmAddr, ethers.toQuantity(moduleBalance)]);
+
     const ts1 = (await ethers.provider.getBlock("latest"))!.timestamp;
     await vm.connect(oracle).reportBeacon(0, 0, E("1"), ts1);
 
@@ -228,6 +241,88 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
     await c.report(2, E("64"), E("2"));
     expect(await c.pooled()).to.eq(pooledBefore + E("0.64"));
     await c.assertI1();
+  });
+
+  describe("R-03: recovery after a full write-off", () => {
+    async function writtenOff() {
+      const c = await setupAccounting();
+      await c.submit(c.a, E("32"));
+      await c.deposit32(1);
+      await c.vm.connect(c.gov).writeOffMissingDeposits(1);
+      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
+      await c.router.connect(c.gov).setLossOverride(c.moduleId, E("32"), now + 86400);
+      await c.report(0, 0n, 0n);
+      expect(await c.router.moduleBeaconBalance(c.moduleId)).to.eq(0n);
+      return c;
+    }
+
+    it("books recovery with a covering override and consumes it", async () => {
+      const c = await writtenOff();
+      const r = await ethers.getContractAt("StakingRouter", c.routerAddr);
+      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
+      await c.router.connect(c.gov).setLossOverride(c.moduleId, E("32"), now + 86400);
+      const before = await c.pooled();
+      const ts = await c.nextTs();
+      await network.provider.send("evm_setNextBlockTimestamp", [ts]);
+      await expect(c.vm.connect(c.oracle).reportBeacon(1, E("32"), 0n, ts))
+        .to.emit(r, "LossOverrideConsumed").withArgs(c.moduleId, E("32"));
+      expect(await c.pooled()).to.eq(before + E("32"));
+      expect(await c.router.moduleBeaconBalance(c.moduleId)).to.eq(E("32"));
+      expect((await r.lossOverride(c.moduleId)).maxLoss).to.eq(0n);
+      await c.assertI1();
+    });
+
+    it("rejects recovery without an override", async () => {
+      const c = await writtenOff();
+      const r = await ethers.getContractAt("StakingRouter", c.routerAddr);
+      await expect(c.report(1, E("32"), 0n)).to.be.revertedWithCustomError(r, "BeaconBaselineNotInitialized");
+    });
+
+    it("rejects recovery with an undersized or expired override", async () => {
+      const c = await writtenOff();
+      const r = await ethers.getContractAt("StakingRouter", c.routerAddr);
+      let now = (await ethers.provider.getBlock("latest"))!.timestamp;
+      await c.router.connect(c.gov).setLossOverride(c.moduleId, E("31"), now + 86400);
+      await expect(c.report(1, E("32"), 0n)).to.be.revertedWithCustomError(r, "BeaconBaselineNotInitialized");
+      now = (await ethers.provider.getBlock("latest"))!.timestamp;
+      await c.router.connect(c.gov).setLossOverride(c.moduleId, E("32"), now + 5);
+      await network.provider.send("evm_increaseTime", [10]);
+      await network.provider.send("evm_mine", []);
+      await expect(c.report(1, E("32"), 0n)).to.be.revertedWithCustomError(r, "BeaconBaselineNotInitialized");
+    });
+
+    it("an override must cover CL recovery plus absorbed ETH", async () => {
+      const c = await writtenOff();
+      const r = await ethers.getContractAt("StakingRouter", c.routerAddr);
+      await c.donor.sendTransaction({to: c.vmAddr, value: E("1")});
+      let now = (await ethers.provider.getBlock("latest"))!.timestamp;
+      await c.router.connect(c.gov).setLossOverride(c.moduleId, E("32"), now + 86400);
+      await expect(c.report(1, E("32"), E("1"))).to.be.revertedWithCustomError(r, "BeaconBaselineNotInitialized");
+      now = (await ethers.provider.getBlock("latest"))!.timestamp;
+      await c.router.connect(c.gov).setLossOverride(c.moduleId, E("33"), now + 86400);
+      const before = await c.pooled();
+      const ts = await c.nextTs();
+      await network.provider.send("evm_setNextBlockTimestamp", [ts]);
+      await expect(c.vm.connect(c.oracle).reportBeacon(1, E("32"), E("1"), ts))
+        .to.emit(r, "LossOverrideConsumed").withArgs(c.moduleId, E("33"));
+      expect(await c.pooled()).to.eq(before + E("33"));
+      await c.assertI1();
+    });
+
+    it("absorbed-ETH-only credit at a zero baseline leaves a live override untouched", async () => {
+      const c = await writtenOff();
+      const r = await ethers.getContractAt("StakingRouter", c.routerAddr);
+      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
+      await c.router.connect(c.gov).setLossOverride(c.moduleId, E("32"), now + 86400);
+      await c.donor.sendTransaction({to: c.vmAddr, value: E("1")});
+      const before = await c.pooled();
+      const ts = await c.nextTs();
+      await network.provider.send("evm_setNextBlockTimestamp", [ts]);
+      await expect(c.vm.connect(c.oracle).reportBeacon(0, 0n, E("1"), ts)).to.not.emit(r, "LossOverrideConsumed");
+      expect(await c.pooled()).to.eq(before + E("1"));
+      expect(await r.lossOverride(c.moduleId)).to.deep.equal([E("32"), BigInt(now + 86400)]);
+      expect(await c.router.moduleBeaconBalance(c.moduleId)).to.eq(0n);
+    });
   });
 
   it("R-04: GOV can set/clear WithdrawalQueueV2 pauseFlags and GUARDIAN can only set when roles are separate", async () => {

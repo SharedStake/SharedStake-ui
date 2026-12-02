@@ -429,6 +429,7 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     ///      above `maxLossBps` also need a live GUARDIAN override. Any accepted loss report (or a
     ///      gain report that uses it) clears the override. The loss cap is per report (adapters
     ///      enforce the minimum report interval); the adapters' `maxSlashBps` is no longer used.
+    ///      A zero baseline requires a live override for CL recovery when shares exist.
     function reportModuleBeaconBalance(
         bytes32 moduleId,
         uint256 newTarget,
@@ -453,11 +454,9 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         uint256 total = newTarget + creditable;
         if (total >= prior) {
             credited = creditable;
-            if (prior == 0) {
-                // No baseline yet: only absorbed ETH may be credited, never CL value,
-                // and nothing at all while no stToken shares exist.
+            if (prior == 0 && ST_TOKEN.getTotalShares() == 0) {
                 if (newTarget != 0) revert BeaconBaselineNotInitialized(moduleId, newTarget);
-                if (ST_TOKEN.getTotalShares() == 0) credited = 0;
+                credited = 0;
             } else {
                 uint256 gain = total - prior;
                 uint256 cap = (prior * maxDeltaBps) / 10000;
@@ -466,11 +465,12 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
                     if (excess > creditable) {
                         LossOverride storage o = lossOverride[moduleId];
                         if (o.expiry < block.timestamp || o.maxLoss < gain) {
+                            if (prior == 0) revert BeaconBaselineNotInitialized(moduleId, newTarget);
                             revert BeaconReportSanityFailed(moduleId, (gain * 10000) / prior, maxDeltaBps);
                         }
                         delete lossOverride[moduleId];
                         emit LossOverrideConsumed(moduleId, gain);
-                    } else {
+                    } else if (prior != 0) {
                         credited = creditable - excess;
                     }
                 }
