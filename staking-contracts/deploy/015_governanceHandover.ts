@@ -1,8 +1,9 @@
 import {DeployFunction} from "hardhat-deploy/types";
+import {keccak256, toUtf8Bytes} from "ethers";
 import Ship from "../utils/ship";
 import {StToken__factory} from "../types";
 import {waitForMined} from "../helpers/moduleDeployment";
-import {envValue, preflightEnv, validateGuardian} from "../helpers/roleHandover";
+import {envValue, leftoverRoles, preflightEnv, resolveHandoverParties} from "../helpers/roleHandover";
 
 const ACCESS_CONTROL_ABI = [
   "function DEFAULT_ADMIN_ROLE() view returns (bytes32)",
@@ -44,13 +45,24 @@ async function revokeRoleIfPresent(contract: any, role: string, holder: string, 
   }
 }
 
+const ethers_id = (name: string) => keccak256(toUtf8Bytes(name));
+
+async function revokeRenounce(contract: any, role: string, holder: string, label: string) {
+  if (await contract.hasRole(role, holder)) {
+    await waitForMined(contract.renounceRole(role, holder));
+    console.log(`  renounced ${label} <- ${holder}`);
+  }
+}
+
+const sameAddr = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
 const func: DeployFunction = async hre => {
   const ship = await Ship.init(hre);
   const {accounts, address} = ship;
   const isLocal = hre.network.tags.hardhat || hre.network.name === "localhost";
 
   // Preflight: all env must be valid before any transaction on non-local networks.
-  const envAddrs = isLocal ? undefined : preflightEnv();
+  if (!isLocal) preflightEnv();
 
   const timelockDeployment = await hre.deployments.getOrNull("GovernanceTimelock");
   if (!timelockDeployment) {
@@ -66,17 +78,16 @@ const func: DeployFunction = async hre => {
   const gov = govSigner.address;
 
   // Guardian (pause / queue finalize) and keeper (operational hot roles) must be separate from the timelock.
-  const keeper = envAddrs ? envAddrs.keeper : accounts.bob.address;
-  const guardian = await validateGuardian({
-    guardian: envAddrs ? envAddrs.guardian : accounts.alice.address,
+  // Non-local: env only. Local: named alice/bob, else env, else fixed test addresses (localhost has one key).
+  const {guardian, keeper} = await resolveHandoverParties({
+    namedGuardian: accounts.alice?.address,
+    namedKeeper: accounts.bob?.address,
     deployer: accounts.deployer.address,
+    signer: gov,
     timelock,
-    keeper,
-    isLocal,
+    isLocal: !!isLocal,
     getCode: a => hre.ethers.provider.getCode(a),
   });
-  const sameAddr = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-
   console.log(`  Governance handover target timelock: ${timelock}`);
   console.log(`  Current privileged signer: ${gov}`);
 
@@ -183,6 +194,7 @@ const func: DeployFunction = async hre => {
     }
   }
 
+  const skippedLocal = new Set<string>();
   for (const deploymentName of GOVERNED_DEPLOYMENTS) {
     const deployment = await hre.deployments.getOrNull(deploymentName);
     if (!deployment) continue;
@@ -200,6 +212,7 @@ const func: DeployFunction = async hre => {
         console.log(
           `  ${deploymentName}: signer lacks DEFAULT_ADMIN_ROLE; skipping immediate migration on local network.`,
         );
+        skippedLocal.add(deploymentName);
         continue;
       }
       throw new Error(
@@ -210,33 +223,23 @@ const func: DeployFunction = async hre => {
     console.log(`  ${deploymentName}: migrating roles to timelock...`);
     await grantRoleIfNeeded(contract, defaultAdminRole, timelock, "DEFAULT_ADMIN_ROLE");
 
-    let govRole: string | undefined;
-    try {
-      govRole = await contract.GOV();
-    } catch {
-      govRole = undefined;
-    }
+    // Decide from the deployed ABI which roles exist; a failing read then throws instead of skipping.
+    const abiHas = (fn: string) =>
+      (deployment.abi as any[]).some(
+        f => f.type === "function" && f.name === fn && f.inputs.length === 0 && f.outputs?.[0]?.type === "bytes32",
+      );
 
-    if (govRole) {
+    if (abiHas("GOV")) {
+      const govRole = await contract.GOV();
       await grantRoleIfNeeded(contract, govRole, timelock, "GOV");
-      if (gov.toLowerCase() !== timelock.toLowerCase()) {
-        await revokeRoleIfPresent(contract, govRole, gov, "GOV");
-      }
+      if (!sameAddr(gov, timelock)) await revokeRoleIfPresent(contract, govRole, gov, "GOV");
     }
 
-    let guardianRole: string | undefined;
-    try {
-      guardianRole = await contract.GUARDIAN();
-    } catch {
-      guardianRole = undefined;
-    }
-
-    if (guardianRole) {
+    if (abiHas("GUARDIAN")) {
+      const guardianRole = await contract.GUARDIAN();
       await grantRoleIfNeeded(contract, guardianRole, timelock, "GUARDIAN");
       await grantRoleIfNeeded(contract, guardianRole, guardian, "GUARDIAN (guardian multisig)");
-      if (gov.toLowerCase() !== timelock.toLowerCase()) {
-        await revokeRoleIfPresent(contract, guardianRole, gov, "GUARDIAN");
-      }
+      if (!sameAddr(gov, timelock)) await revokeRoleIfPresent(contract, guardianRole, gov, "GUARDIAN");
     }
 
     if (deploymentName === "DebtPool") {
@@ -251,6 +254,71 @@ const func: DeployFunction = async hre => {
       await revokeRoleIfPresent(contract, defaultAdminRole, gov, "DEFAULT_ADMIN_ROLE");
     }
   }
+
+  // Non-local: the signer keeps no privileged role. 014 granted it timelock EXECUTOR/CANCELLER only so it could
+  // act until now; the Governor (EXECUTOR) and guardian (CANCELLER) hold them. Local fixtures keep them for tests.
+  const timelockContract = await hre.ethers.getContractAt(
+    [...ACCESS_CONTROL_ABI, "function renounceRole(bytes32 role, address account)"],
+    timelock,
+    govSigner,
+  );
+  const EXECUTOR = ethers_id("EXECUTOR_ROLE");
+  const CANCELLER = ethers_id("CANCELLER_ROLE");
+  if (!isLocal) {
+    await revokeRenounce(timelockContract, EXECUTOR, gov, "Timelock.EXECUTOR");
+    await revokeRenounce(timelockContract, CANCELLER, gov, "Timelock.CANCELLER");
+  }
+
+  // Post-condition: throw unless the end state is what the guide promises.
+  const problems: string[] = [];
+  const submitters = (envValue(["V2_ORACLE_SUBMITTER_ADDRESSES", "ORACLE_SUBMITTER_ADDRESSES"]) ?? "")
+    .split(",")
+    .map(a => a.trim().toLowerCase())
+    .filter(Boolean);
+  const holders: [string, string][] = [
+    ["signer", gov],
+    ["deployer", accounts.deployer.address],
+  ];
+  for (const [who, addr] of holders) {
+    const allow = new Set<string>();
+    const isDeployer = sameAddr(addr, accounts.deployer.address);
+    const isSigner = sameAddr(addr, gov);
+    // Oracle adapters refuse removing their last submitter; allowed locally or when env lists the deployer.
+    if (isDeployer && (isLocal || submitters.includes(addr.toLowerCase()))) {
+      allow.add("OracleAdapterValidator.SUBMITTER");
+      allow.add("QuorumOracleAdapter.SUBMITTER");
+    }
+    if (isLocal && isSigner) {
+      allow.add("GovernanceTimelock.EXECUTOR_ROLE");
+      allow.add("GovernanceTimelock.CANCELLER_ROLE");
+    }
+    for (const left of await leftoverRoles(hre as any, addr)) {
+      if (!allow.has(left)) problems.push(`${who} ${addr} still holds ${left}`);
+    }
+  }
+  const guardianRoleNames = new Map<string, string>();
+  for (const name of GOVERNED_DEPLOYMENTS) {
+    const d = await hre.deployments.getOrNull(name);
+    if (!d || skippedLocal.has(name)) continue;
+    const c = await hre.ethers.getContractAt(ACCESS_CONTROL_ABI, d.address);
+    if (!(await c.hasRole(await c.DEFAULT_ADMIN_ROLE(), timelock)))
+      problems.push(`timelock lacks DEFAULT_ADMIN on ${name}`);
+    if ((d.abi as any[]).some(f => f.name === "GUARDIAN" && f.inputs?.length === 0)) {
+      guardianRoleNames.set(name, await c.GUARDIAN());
+      if (!(await c.hasRole(guardianRoleNames.get(name)!, guardian)))
+        problems.push(`guardian lacks GUARDIAN on ${name}`);
+    }
+  }
+  if (stTokenAddress) {
+    const st = await hre.ethers.getContractAt(ACCESS_CONTROL_ABI, stTokenAddress);
+    if (!(await st.hasRole(await st.DEFAULT_ADMIN_ROLE(), timelock)))
+      problems.push("timelock lacks DEFAULT_ADMIN on StToken");
+  }
+  if (!(await timelockContract.hasRole(CANCELLER, guardian))) problems.push("guardian lacks timelock CANCELLER");
+  if (problems.length) throw new Error(`Governance handover post-condition failed:\n  ${problems.join("\n  ")}`);
+  console.log(
+    "  Post-condition verified: signer/deployer hold only allowlisted roles; guardian and timelock in place.",
+  );
 
   console.log("  Governance handover pass complete.");
 };

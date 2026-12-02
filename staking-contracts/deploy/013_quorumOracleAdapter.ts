@@ -45,7 +45,7 @@ const func: DeployFunction = async hre => {
     if (!isLocal) {
       throw new Error(
         `Quorum ${configuredQuorum} exceeds configured submitters (${submitters.length}). ` +
-          "Provide enough V2_ORACLE_SUBMITTERS before non-local deployment.",
+          "Provide enough V2_ORACLE_SUBMITTER_ADDRESSES before non-local deployment.",
       );
     }
     console.warn(
