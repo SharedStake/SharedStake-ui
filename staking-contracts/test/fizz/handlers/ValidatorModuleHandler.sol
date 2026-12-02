@@ -108,7 +108,7 @@ abstract contract ValidatorModuleHandler is Properties {
         stakingRouter.setMaxDeltaBps(1000);
         if (target < prior && prior - target > (prior * stakingRouter.maxLossBps()) / 10000) {
             // Exercise accepted slash/exit reports through the production guardian escape hatch.
-            stakingRouter.setLossOverride(SOLO, prior - target, refTimestamp + 1 days);
+            stakingRouter.setLossOverride(SOLO, prior - target, 1 days);
         }
         vm.stopPrank();
         uint256 cumulativeReceived = validatorModule.totalReceived();

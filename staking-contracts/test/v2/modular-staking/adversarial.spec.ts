@@ -356,7 +356,7 @@ describe("SharedStake V2 adversarial", () => {
 
       // Full loss: needs a single-use guardian override (net-loss cap), then pooled ETH clamps to zero.
       await router.connect(gov).grantRole(GUARDIAN_ROLE, gov.address);
-      await router.connect(gov).setLossOverride(SOLO, parseEther("32"), (await ethers.provider.getBlock("latest"))!.timestamp + 3600);
+      await router.connect(gov).setLossOverride(SOLO, parseEther("32"), 3600);
       await mod1.connect(oracle).reportBeacon(1, 0, 0, (await ethers.provider.getBlock("latest"))!.timestamp);
       expect(await stToken.totalPooledEther()).to.equal(0n);
       expect(await stToken.getTotalShares()).to.be.gt(0n);

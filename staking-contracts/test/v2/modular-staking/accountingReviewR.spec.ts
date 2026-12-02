@@ -37,8 +37,7 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
     await donor.sendTransaction({to: vmAddr, value: E("1")});
 
     // Even a covering gain override cannot book CL value before bootstrap.
-    const now = (await ethers.provider.getBlock("latest"))!.timestamp;
-    await router.connect(gov).setGainOverride(SOLO, E("2"), now + 86400);
+    await router.connect(gov).setGainOverride(SOLO, E("2"), 86400);
     await network.provider.send("hardhat_impersonateAccount", [vmAddr]);
     const moduleBalance = await ethers.provider.getBalance(vmAddr);
     await network.provider.send("hardhat_setBalance", [vmAddr, "0x56BC75E2D63100000"]);
@@ -196,8 +195,7 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
 
     // Book a 64 ETH write-off loss for the two missing deposits (GUARDIAN loss override).
     await c.vm.connect(c.gov).writeOffMissingDeposits(2);
-    let now = (await ethers.provider.getBlock("latest"))!.timestamp;
-    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("64"), now + 86400);
+    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("64"), 86400);
     await c.report(1, E("32"), 0n);
     expect(await c.router.moduleBeaconBalance(c.moduleId)).to.eq(E("32"));
 
@@ -206,20 +204,17 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
     await expect(c.report(2, E("64"), 0n)).to.be.revertedWithCustomError(routerFull, "BeaconReportSanityFailed");
 
     // 2. Undersized gain override (maxGain < gain) reverts.
-    now = (await ethers.provider.getBlock("latest"))!.timestamp;
-    await c.router.connect(c.gov).setGainOverride(c.moduleId, E("31"), now + 86400);
+    await c.router.connect(c.gov).setGainOverride(c.moduleId, E("31"), 86400);
     await expect(c.report(2, E("64"), 0n)).to.be.revertedWithCustomError(routerFull, "BeaconReportSanityFailed");
 
     // 3. Expired gain override reverts.
-    now = (await ethers.provider.getBlock("latest"))!.timestamp;
-    await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), now + 5);
+    await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), 5);
     await network.provider.send("evm_increaseTime", [10]);
     await network.provider.send("evm_mine", []);
     await expect(c.report(2, E("64"), 0n)).to.be.revertedWithCustomError(routerFull, "BeaconReportSanityFailed");
 
     // 4. Live gain override covering the gain succeeds, emits GainOverrideConsumed, and clears the override.
-    now = (await ethers.provider.getBlock("latest"))!.timestamp;
-    await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), now + 86400);
+    await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), 86400);
     const ts = await c.nextTs();
     await network.provider.send("evm_setNextBlockTimestamp", [ts]);
     await expect(c.vm.connect(c.oracle).reportBeacon(2, E("64"), 0n, ts))
@@ -250,8 +245,7 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       await c.submit(c.a, E("32"));
       await c.deposit32(1);
       await c.vm.connect(c.gov).writeOffMissingDeposits(1);
-      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await c.router.connect(c.gov).setLossOverride(c.moduleId, E("32"), now + 86400);
+      await c.router.connect(c.gov).setLossOverride(c.moduleId, E("32"), 86400);
       await c.report(0, 0n, 0n);
       expect(await c.router.moduleBeaconBalance(c.moduleId)).to.eq(0n);
       return c;
@@ -260,8 +254,7 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
     it("books recovery with a covering GOV gain override and consumes it", async () => {
       const c = await writtenOff();
       const r = await ethers.getContractAt("StakingRouter", c.routerAddr);
-      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), now + 86400);
+      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), 86400);
       const before = await c.pooled();
       const ts = await c.nextTs();
       await network.provider.send("evm_setNextBlockTimestamp", [ts]);
@@ -282,11 +275,9 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
     it("rejects recovery with an undersized or expired gain override", async () => {
       const c = await writtenOff();
       const r = await ethers.getContractAt("StakingRouter", c.routerAddr);
-      let now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("31"), now + 86400);
+      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("31"), 86400);
       await expect(c.report(1, E("32"), 0n)).to.be.revertedWithCustomError(r, "BeaconBaselineNotInitialized");
-      now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), now + 5);
+      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), 5);
       await network.provider.send("evm_increaseTime", [10]);
       await network.provider.send("evm_mine", []);
       await expect(c.report(1, E("32"), 0n)).to.be.revertedWithCustomError(r, "BeaconBaselineNotInitialized");
@@ -298,8 +289,8 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       const guardian = c.b;
       expect(await r.hasRole(h("GUARDIAN"), guardian.address)).to.eq(true);
       expect(await r.hasRole(h("GOV"), guardian.address)).to.eq(false);
-      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await c.router.connect(guardian).setLossOverride(c.moduleId, E("32"), now + 86400);
+      const tx = await c.router.connect(guardian).setLossOverride(c.moduleId, E("32"), 86400);
+      const now = (await tx.getBlock())!.timestamp;
       await expect(c.report(1, E("32"), 0n)).to.be.revertedWithCustomError(r, "BeaconBaselineNotInitialized");
       expect(await r.lossOverride(c.moduleId)).to.deep.equal([E("32"), BigInt(now + 86400)]);
     });
@@ -308,11 +299,9 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       const c = await writtenOff();
       const r = await ethers.getContractAt("StakingRouter", c.routerAddr);
       await c.donor.sendTransaction({to: c.vmAddr, value: E("1")});
-      let now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), now + 86400);
+      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), 86400);
       await expect(c.report(1, E("32"), E("1"))).to.be.revertedWithCustomError(r, "BeaconBaselineNotInitialized");
-      now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("33"), now + 86400);
+      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("33"), 86400);
       const before = await c.pooled();
       const ts = await c.nextTs();
       await network.provider.send("evm_setNextBlockTimestamp", [ts]);
@@ -325,8 +314,8 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
     it("absorbed-ETH-only credit at a zero baseline leaves a live gain override untouched", async () => {
       const c = await writtenOff();
       const r = await ethers.getContractAt("StakingRouter", c.routerAddr);
-      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), now + 86400);
+      const tx = await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), 86400);
+      const now = (await tx.getBlock())!.timestamp;
       await c.donor.sendTransaction({to: c.vmAddr, value: E("1")});
       const before = await c.pooled();
       const ts = await c.nextTs();
@@ -383,8 +372,8 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
     const OVR_ABI = [
       "function lossOverride(bytes32) view returns (uint256 maxAmount, uint256 expiry)",
       "function gainOverride(bytes32) view returns (uint256 maxAmount, uint256 expiry)",
-      "function setLossOverride(bytes32,uint256,uint256)",
-      "function setGainOverride(bytes32,uint256,uint256)",
+      "function setLossOverride(bytes32 moduleId,uint256 maxLoss,uint256 duration)",
+      "function setGainOverride(bytes32 moduleId,uint256 maxGain,uint256 duration)",
       "event GainOverrideSet(bytes32 indexed moduleId, uint256 maxGain, uint256 expiry)",
       "event LossOverrideConsumed(bytes32 indexed moduleId, uint256 loss)",
       "event GainOverrideConsumed(bytes32 indexed moduleId, uint256 gain)",
@@ -402,14 +391,15 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       await c.submit(c.a, E("64"));
       await c.deposit32(2);
       await c.report(2, E("64"), 0n);
-      const expiry = (await ethers.provider.getBlock("latest"))!.timestamp + 86400;
-      await router.connect(c.gov).setLossOverride(moduleA, E("32"), expiry);
+      const lossTx = await router.connect(c.gov).setLossOverride(moduleA, E("32"), 86400);
+      let expiry = (await lossTx.getBlock())!.timestamp + 86400;
       await expect(c.report(2, E("80"), 0n)).to.be.revertedWithCustomError(router, "BeaconReportSanityFailed");
       expect(await router.lossOverride(moduleA)).to.deep.equal([E("32"), BigInt(expiry)]);
       await expect(c.report(2, E("32"), 0n)).to.be.revertedWithCustomError(router, "NetLossExceedsCap");
       expect(await router.lossOverride(moduleA)).to.deep.equal([E("32"), BigInt(expiry)]);
       // GOV gain override on the other module: same scope check for the gain side.
-      await router.connect(c.gov).setGainOverride(moduleA, E("32"), expiry);
+      const gainTx = await router.connect(c.gov).setGainOverride(moduleA, E("32"), 86400);
+      expiry = (await gainTx.getBlock())!.timestamp + 86400;
       await expect(c.report(2, E("80"), 0n)).to.be.revertedWithCustomError(router, "BeaconReportSanityFailed");
       expect(await router.gainOverride(moduleA)).to.deep.equal([E("32"), BigInt(expiry)]);
       await expect(c.report(2, E("32"), 0n)).to.be.revertedWithCustomError(router, "NetLossExceedsCap");
@@ -423,8 +413,7 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       await c.deposit32(2);
       await c.report(2, E("64"), 0n);
       await c.router.connect(c.gov).setMaxDeltaBps(100); // cap = 0.64 ETH on a 64 ETH baseline
-      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await r.connect(c.gov).setGainOverride(c.moduleId, E("100"), now + 86400);
+      await r.connect(c.gov).setGainOverride(c.moduleId, E("100"), 86400);
 
       await c.addEth(c.vmAddr, E("2"));
       const before = await c.pooled();
@@ -445,12 +434,10 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       await c.router.connect(c.gov).setMaxDeltaBps(100);
 
       await c.addEth(c.vmAddr, E("1")); // EL receipt 1 + CL gain 3 = net gain 4
-      let now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await r.connect(c.gov).setGainOverride(c.moduleId, E("3"), now + 86400); // covers CL only
+      await r.connect(c.gov).setGainOverride(c.moduleId, E("3"), 86400); // covers CL only
       await expect(c.report(2, E("67"), E("1"))).to.be.revertedWithCustomError(routerFull, "BeaconReportSanityFailed");
 
-      now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await r.connect(c.gov).setGainOverride(c.moduleId, E("4"), now + 86400);
+      await r.connect(c.gov).setGainOverride(c.moduleId, E("4"), 86400);
       const before = await c.pooled();
       const ts = await c.nextTs();
       await network.provider.send("evm_setNextBlockTimestamp", [ts]);
@@ -553,8 +540,8 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       await c.deposit32(2);
       await c.report(2, E("64"), 0n);
 
-      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await routerFull.connect(guardian).setLossOverride(c.moduleId, E("32"), now + 86400);
+      const tx = await routerFull.connect(guardian).setLossOverride(c.moduleId, E("32"), 86400);
+      const now = (await tx.getBlock())!.timestamp;
       await expect(c.report(2, E("80"), 0n)).to.be.revertedWithCustomError(routerFull, "BeaconReportSanityFailed");
       expect(await routerFull.lossOverride(c.moduleId)).to.deep.equal([E("32"), BigInt(now + 86400)]);
     });
@@ -567,8 +554,9 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       await c.deposit32(2);
       await c.report(2, E("64"), 0n);
 
-      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await expect(routerFull.connect(c.gov).setGainOverride(c.moduleId, E("32"), now + 86400))
+      const tx = await routerFull.connect(c.gov).setGainOverride(c.moduleId, E("32"), 86400);
+      const now = (await tx.getBlock())!.timestamp;
+      await expect(tx)
         .to.emit(routerFull, "GainOverrideSet")
         .withArgs(c.moduleId, E("32"), BigInt(now + 86400));
 
@@ -576,28 +564,28 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
       expect(await routerFull.gainOverride(c.moduleId)).to.deep.equal([E("32"), BigInt(now + 86400)]);
     });
 
-    it("setGainOverride reverts for a GUARDIAN-only caller and for expiry beyond 3 days", async () => {
+    it("setGainOverride reverts for a GUARDIAN-only caller and for duration beyond 3 days", async () => {
       const c: Ctx = await setupAccounting();
       const routerFull = await ethers.getContractAt("StakingRouter", c.routerAddr);
       const guardian = c.b;
       expect(await routerFull.hasRole(h("GUARDIAN"), guardian.address)).to.eq(true);
       expect(await routerFull.hasRole(h("GOV"), guardian.address)).to.eq(false);
 
-      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await expect(routerFull.connect(guardian).setGainOverride(c.moduleId, E("32"), now + 86400)).to.be.reverted;
-      await expect(routerFull.connect(c.stranger).setGainOverride(c.moduleId, E("32"), now + 86400)).to.be.reverted;
-      await expect(routerFull.connect(c.gov).setGainOverride(c.moduleId, E("32"), now + 4 * 86400)).to.be.reverted;
+      await expect(routerFull.connect(guardian).setGainOverride(c.moduleId, E("32"), 86400)).to.be.reverted;
+      await expect(routerFull.connect(c.stranger).setGainOverride(c.moduleId, E("32"), 86400)).to.be.reverted;
+      await expect(routerFull.connect(c.gov).setGainOverride(c.moduleId, E("32"), 4 * 86400)).to.be.reverted;
     });
 
     it("GUARDIAN loss and GOV gain overrides sit in separate slots: neither overwrites the other", async () => {
       const c: Ctx = await setupAccounting();
       const routerFull = await ethers.getContractAt("StakingRouter", c.routerAddr);
-      const now = (await ethers.provider.getBlock("latest"))!.timestamp;
-      await routerFull.connect(c.gov).setGainOverride(c.moduleId, E("32"), now + 86400);
-      await routerFull.connect(c.b).setLossOverride(c.moduleId, E("5"), now + 86400);
-      expect(await routerFull.gainOverride(c.moduleId)).to.deep.equal([E("32"), BigInt(now + 86400)]);
-      expect(await routerFull.lossOverride(c.moduleId)).to.deep.equal([E("5"), BigInt(now + 86400)]);
-      await routerFull.connect(c.gov).setGainOverride(c.moduleId, E("33"), now + 86400);
+      const gainTx = await routerFull.connect(c.gov).setGainOverride(c.moduleId, E("32"), 86400);
+      const lossTx = await routerFull.connect(c.b).setLossOverride(c.moduleId, E("5"), 86400);
+      const gainExpiry = BigInt((await gainTx.getBlock())!.timestamp + 86400);
+      const lossExpiry = BigInt((await lossTx.getBlock())!.timestamp + 86400);
+      expect(await routerFull.gainOverride(c.moduleId)).to.deep.equal([E("32"), gainExpiry]);
+      expect(await routerFull.lossOverride(c.moduleId)).to.deep.equal([E("5"), lossExpiry]);
+      await routerFull.connect(c.gov).setGainOverride(c.moduleId, E("33"), 86400);
       expect((await routerFull.lossOverride(c.moduleId)).maxAmount).to.eq(E("5"));
     });
   });

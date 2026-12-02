@@ -80,13 +80,13 @@ describe("fees after a loss", function () {
     await c.deposit32(2);
     await c.report(1, E("32"), 0n);
     await c.vm.connect(c.gov).writeOffMissingDeposits(1);
-    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("32"), await later(86400));
+    await c.router.connect(c.gov).setLossOverride(c.moduleId, E("32"), 86400);
     const before = await c.pooled();
     await c.report(1, E("32"), 0n);
     expect(await c.pooled()).to.eq(before - E("32"));
     expect(await unrecovered(c.moduleId)).to.eq(E("32"));
 
-    await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), await later(86400));
+    await c.router.connect(c.gov).setGainOverride(c.moduleId, E("32"), 86400);
     expect(await feeOf(() => c.report(2, E("64"), 0n))).to.eq(0n);
     expect(await c.pooled()).to.eq(before);
     expect(await unrecovered(c.moduleId)).to.eq(0n);
@@ -152,7 +152,7 @@ describe("fees after a loss", function () {
     const st = await ethers.getContractAt("StToken", await c.st.getAddress(), c.gov);
     await st.addMinter(c.tl);
     await st.setTotalPooledEther(pool);
-    await c.router.connect(c.gov).setLossOverride(c.moduleId, loss, await later(86400));
+    await c.router.connect(c.gov).setLossOverride(c.moduleId, loss, 86400);
     const router = await ethers.getContractAt("StakingRouter", c.routerAddr);
     await expect(c.vm.connect(c.oracle).reportBeacon(1, 0n, 0n, await later(0)))
       .to.emit(router, "PoolInsolvent")
