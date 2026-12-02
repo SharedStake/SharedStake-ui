@@ -29,3 +29,12 @@ flats
 deployments
 data/abi
 lib/abi
+
+# Medusa/Echidna run output (npm run fuzz:medusa / fuzz:echidna)
+fizz_data/corpus_medusa/
+fizz_data/logs_medusa/
+fizz_data/crytic-export/
+fizz_data/corpus_echidna/
+crytic-export/
+out-crytic/
+cache-crytic/

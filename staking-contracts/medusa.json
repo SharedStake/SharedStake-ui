@@ -7,9 +7,9 @@
 	   "callSequenceLength": 100,
 	   "corpusDirectory": "fizz_data/corpus_medusa",
 	   "coverageEnabled": true,
-	   "deploymentOrder": [
-		  "FuzzTester"
-	   ],
+	   "predeployedContracts": {
+		  "StakingRouterFees": "0x000000000000000000000000000000000000f001"
+	   },
 	   "targetContracts": [
 		  "FuzzTester"
 	   ],
@@ -73,11 +73,11 @@
 	"compilation": {
 	   "platform": "crytic-compile",
 	   "platformConfig": {
-		  "target": ".",
+		  "target": "test/fizz/FuzzTester.sol",
 		  "solcVersion": "",
 		  "exportDirectory": "fizz_data/crytic-export",
 		  "args": [
-			 "--foundry-compile-all"
+			 "--compile-force-framework", "foundry"
 		  ]
 	   }
 	},
