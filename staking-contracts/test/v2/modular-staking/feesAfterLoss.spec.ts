@@ -54,6 +54,15 @@ describe("fees after a loss", function () {
     expectFee(await feeOf(() => c.report(2, E("65"), 0n)), fee("1"));
   });
 
+  it("after losses in a row, the gain back to the previous high is charged", async () => {
+    await c.submit(c.a, E("64"));
+    await c.deposit32(2);
+    await c.report(2, E("64"), 0n);
+    await c.report(2, E("63"), 0n);
+    await c.report(2, E("61"), 0n);
+    expectFee(await feeOf(() => c.report(2, E("64"), 0n)), fee("3"));
+  });
+
   it("a written-off deposit that reappears (GOV gain override) is charged the fee", async () => {
     await c.submit(c.a, E("64"));
     await c.deposit32(2);

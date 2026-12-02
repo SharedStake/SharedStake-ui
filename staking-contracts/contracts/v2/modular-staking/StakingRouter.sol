@@ -441,7 +441,8 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     ///      Fees: every booked gain is charged, including a gain that only restores an earlier booked
     ///      loss (a written-off deposit that later appears, or an under-report corrected later). There
     ///      is no high-water mark; a make-good of fees charged on restored principal is a governance
-    ///      decision (e.g. a treasury transfer of the fee shares).
+    ///      decision (e.g. a treasury transfer offsetting the minted fee shares, which also go to
+    ///      operators and any debt pool or referrals).
     function reportModuleBeaconBalance(
         bytes32 moduleId,
         uint256 newTarget,
