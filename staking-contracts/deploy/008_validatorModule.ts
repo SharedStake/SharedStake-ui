@@ -1,6 +1,6 @@
 import {DeployFunction} from "hardhat-deploy/types";
 import Ship from "../utils/ship";
-import {StakingRouter__factory, ValidatorModule__factory, WithdrawalQueueV2__factory} from "../types";
+import {StakingRouter__factory, ValidatorModule__factory} from "../types";
 import type {ValidatorModule} from "../types";
 import {
   allowlistModuleCodeHash,
@@ -12,7 +12,7 @@ import {
   readPauseAfterRegistration,
   registerOrUpdateModule,
   resolveBeaconDeposit,
-  wireWithdrawalCredentials,
+  assertDerivedWithdrawalCredentials,
 } from "../helpers/moduleDeployment";
 import {resolveGovernanceAddress, resolveNodeOperatorAddress} from "../helpers/governance";
 
@@ -95,9 +95,8 @@ const func: DeployFunction = async hre => {
     {setDefault: true, verify: true, pauseAfterRegistration, guardianSigner: govSigner},
   );
 
-  const withdrawalQueueAddress = await address(WithdrawalQueueV2__factory);
-  if (!withdrawalQueueAddress) throw new Error("WithdrawalQueueV2 not deployed");
-  await wireWithdrawalCredentials(validatorModule, govSigner, withdrawalQueueAddress);
+  // Withdrawal credentials are derived from the module address (no setter); verify only.
+  await assertDerivedWithdrawalCredentials(validatorModule);
 };
 
 export default func;

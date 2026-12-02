@@ -12,8 +12,8 @@ import {OracleValidation} from "./lib/OracleValidation.sol";
 ///
 /// Safety rules enforced before forwarding:
 ///   1. Staleness   — report must arrive within `maxStalenessSeconds` of now.
-///   2. Drift       — beacon balance change (per validator) must not exceed `maxDriftBps` bps.
-///   3. Slash guard — balance cannot drop more than `maxSlashBps` bps per report.
+///   2. Drift       — per-validator balance gain must not exceed `maxDriftBps` bps.
+///   Net-loss capping lives in StakingRouter (`maxLossBps` + GUARDIAN override), not here.
 ///
 /// @dev Multiple submitters are supported so oracle infra can be redundant.
 ///      A quorum mechanism (requiring M-of-N) is intentionally deferred to Phase 2.
@@ -82,12 +82,14 @@ contract OracleAdapter is AccessControl {
 
     /// @notice Submit a beacon chain report.
     ///         Reverts if any sanity check fails.
-    /// @param beaconValidators  Number of active validators being reported.
+    /// @param beaconValidators  Cumulative count of validators that ever appeared on the CL.
     /// @param beaconBalance     Sum of validator balances in wei.
-    /// @param reportTimestamp   Off-chain timestamp of the report (for staleness check).
+    /// @param cumulativeReceived All ETH that ever reached the module from outside receiveDeposit.
+    /// @param reportTimestamp   Reference timestamp of the report (staleness check, finalize gate).
     function submitReport(
         uint256 beaconValidators,
         uint256 beaconBalance,
+        uint256 cumulativeReceived,
         uint256 reportTimestamp
     ) external onlyRole(SUBMITTER) {
         OracleValidation.validateBeaconTuple(beaconValidators, beaconBalance);
@@ -107,7 +109,6 @@ contract OracleAdapter is AccessControl {
             lastBeaconBalance,
             maxDriftBps
         );
-        OracleValidation.validateSlashGuard(beaconBalance, lastBeaconBalance, maxSlashBps);
 
         // All checks pass — update state and forward to report target.
         lastBeaconBalance = beaconBalance;
@@ -115,7 +116,7 @@ contract OracleAdapter is AccessControl {
         lastReportTime = block.timestamp;
         lastReportTimestamp = reportTimestamp;
 
-        REPORT_TARGET.reportBeacon(beaconValidators, beaconBalance);
+        REPORT_TARGET.reportBeacon(beaconValidators, beaconBalance, cumulativeReceived, reportTimestamp);
 
         emit ReportSubmitted(msg.sender, beaconValidators, beaconBalance, reportTimestamp);
     }

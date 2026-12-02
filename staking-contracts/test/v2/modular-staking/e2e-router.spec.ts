@@ -95,8 +95,7 @@ describe("StakingRouter E2E (SharedStake V2 modular)", () => {
     await validatorModule.connect(gov).grantRole(ORACLE_ROLE, oracleAdapter.target);
     await validatorModule.connect(gov).grantRole(NODE_OPERATOR_ROLE, gov.address);
     await oracleAdapter.connect(gov).addSubmitter(oracleSigner.address);
-    expectedWithdrawalCreds = ethers.hexlify(ethers.randomBytes(32));
-    await validatorModule.connect(gov).setExpectedWithdrawalCredentials(expectedWithdrawalCreds);
+    expectedWithdrawalCreds = ethers.concat(["0x01", ethers.zeroPadValue(validatorModule.target as string, 31)]);
 
     // Relax maxDeltaBps for E2E tests so we can simulate realistic rewards.
     await router.connect(gov).setMaxDeltaBps(1000);
@@ -137,7 +136,7 @@ describe("StakingRouter E2E (SharedStake V2 modular)", () => {
     // tests in other suites that advance evm time via `evm_increaseTime`.
     const blk = await ethers.provider.getBlock("latest");
     const now = blk!.timestamp - 30; // beacon slot timestamps are always in the past (MIN_REPORT_TIMESTAMP_AGE = 12s)
-    await oracleAdapter.connect(oracleSigner).submitReport(1, parseEther("32.5"), now);
+    await oracleAdapter.connect(oracleSigner).submitReport(1, parseEther("32.5"), 0, now);
 
     // Pool stays at 32.5 ETH because fees are captured via share dilution,
     // not by increasing totalPooledEther beyond actual ETH backing.

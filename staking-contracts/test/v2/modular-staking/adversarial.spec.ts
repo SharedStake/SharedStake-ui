@@ -89,8 +89,7 @@ describe("SharedStake V2 adversarial", () => {
     await mod1.connect(gov).grantRole(ORACLE_ROLE, oracle.address);
     await mod1.connect(gov).grantRole(NODE_OPERATOR_ROLE, gov.address);
     await oracleAdapter.connect(gov).addSubmitter(oracle.address);
-    expectedWithdrawalCreds = ethers.hexlify(ethers.randomBytes(32));
-    await mod1.connect(gov).setExpectedWithdrawalCredentials(expectedWithdrawalCreds);
+    expectedWithdrawalCreds = ethers.concat(["0x01", ethers.zeroPadValue(mod1.target as string, 31)]);
   }
 
   beforeEach(deployStack);
@@ -141,7 +140,7 @@ describe("SharedStake V2 adversarial", () => {
   describe("2. Fake module reporting", () => {
     it("non-module address cannot call reportModuleBeaconBalance", async () => {
       await expect(
-        router.connect(impostor).reportModuleBeaconBalance(SOLO, parseEther("32")),
+        router.connect(impostor).reportModuleBeaconBalance(SOLO, parseEther("32"), 0, (await ethers.provider.getBlock("latest"))!.timestamp),
       ).to.be.revertedWithCustomError(router, "NotModule");
     });
 
@@ -200,7 +199,7 @@ describe("SharedStake V2 adversarial", () => {
       const now = Math.floor(Date.now() / 1000);
       const stale = now - 7 * 3600; // 7 hours ago, default cap is 6 hours
       await expect(
-        oracleAdapter.connect(oracle).submitReport(1, parseEther("32"), stale),
+        oracleAdapter.connect(oracle).submitReport(1, parseEther("32"), 0, stale),
       ).to.be.revertedWithCustomError(oracleAdapter, "StaleReport");
     });
   });
@@ -237,10 +236,10 @@ describe("SharedStake V2 adversarial", () => {
       await mod1.connect(gov).depositToBeaconChain(pubkey, creds, sig, root);
 
       // First report normalizes baseline (1 validator, 32 ETH).
-      await mod1.connect(oracle).reportBeacon(1, parseEther("32"));
+      await mod1.connect(oracle).reportBeacon(1, parseEther("32"), 0, (await ethers.provider.getBlock("latest"))!.timestamp);
 
       // Now sanity check: 2x max plausible is 1 * 32 * 2 = 64 ETH. > 64 must revert.
-      await expect(mod1.connect(oracle).reportBeacon(1, parseEther("65"))).to.be.revertedWithCustomError(
+      await expect(mod1.connect(oracle).reportBeacon(1, parseEther("65"), 0, (await ethers.provider.getBlock("latest"))!.timestamp)).to.be.revertedWithCustomError(
         mod1,
         "BeaconBalanceSanityFailed",
       );
@@ -258,7 +257,7 @@ describe("SharedStake V2 adversarial", () => {
 
       // Keep reported balance equal to baseline so router delta checks would not
       // catch this by themselves; validator-count guard must catch it.
-      await expect(mod1.connect(oracle).reportBeacon(1_000, parseEther("32")))
+      await expect(mod1.connect(oracle).reportBeacon(1_000, parseEther("32"), 0, (await ethers.provider.getBlock("latest"))!.timestamp))
         .to.be.revertedWithCustomError(mod1, "BeaconValidatorCountSanityFailed")
         .withArgs(1000, 1);
     });
@@ -267,7 +266,7 @@ describe("SharedStake V2 adversarial", () => {
   // ── 9. Unauthorized beacon report ────────────────────────────────────────
   describe("9. Unauthorized reportBeacon path", () => {
     it("non-ORACLE caller reverts AccessControl", async () => {
-      await expect(mod1.connect(impostor).reportBeacon(1, parseEther("32"))).to.be.reverted;
+      await expect(mod1.connect(impostor).reportBeacon(1, parseEther("32"), 0, (await ethers.provider.getBlock("latest"))!.timestamp)).to.be.reverted;
     });
   });
 
@@ -291,10 +290,10 @@ describe("SharedStake V2 adversarial", () => {
       const root = ethers.hexlify(ethers.randomBytes(32));
       await mod1.connect(gov).approvePubkey(pubkey);
       await mod1.connect(gov).depositToBeaconChain(pubkey, creds, sig, root);
-      await mod1.connect(oracle).reportBeacon(1, parseEther("32"));
+      await mod1.connect(oracle).reportBeacon(1, parseEther("32"), 0, (await ethers.provider.getBlock("latest"))!.timestamp);
 
       // Slash: validator drops to ~30 ETH (≈6.25% loss, under sanity cap).
-      await mod1.connect(oracle).reportBeacon(1, parseEther("30"));
+      await mod1.connect(oracle).reportBeacon(1, parseEther("30"), 0, (await ethers.provider.getBlock("latest"))!.timestamp);
 
       // Now Alice owns shares whose value is reduced. Request withdrawal of 1 stETH.
       // 1 stETH at the new rate is worth less than 1 ETH-equivalent at the original rate.
@@ -357,10 +356,12 @@ describe("SharedStake V2 adversarial", () => {
       const root = ethers.hexlify(ethers.randomBytes(32));
       await mod1.connect(gov).approvePubkey(pubkey);
       await mod1.connect(gov).depositToBeaconChain(pubkey, creds, sig, root);
-      await mod1.connect(oracle).reportBeacon(1, parseEther("32"));
+      await mod1.connect(oracle).reportBeacon(1, parseEther("32"), 0, (await ethers.provider.getBlock("latest"))!.timestamp);
 
-      // Full loss: force pooled ETH clamp to zero while shares are still outstanding.
-      await mod1.connect(oracle).reportBeacon(1, 0);
+      // Full loss: needs a single-use guardian override (net-loss cap), then pooled ETH clamps to zero.
+      await router.connect(gov).grantRole(GUARDIAN_ROLE, gov.address);
+      await router.connect(gov).setLossOverride(SOLO, parseEther("32"), (await ethers.provider.getBlock("latest"))!.timestamp + 3600);
+      await mod1.connect(oracle).reportBeacon(1, 0, 0, (await ethers.provider.getBlock("latest"))!.timestamp);
       expect(await stToken.totalPooledEther()).to.equal(0n);
       expect(await stToken.getTotalShares()).to.be.gt(0n);
 
@@ -385,9 +386,9 @@ describe("SharedStake V2 adversarial", () => {
 
       const blk = await ethers.provider.getBlock("latest");
       const ts = blk!.timestamp - 30; // beacon slot timestamps are always in the past (MIN_REPORT_TIMESTAMP_AGE = 12s)
-      await oracleAdapter.connect(oracle).submitReport(1, parseEther("32"), ts);
+      await oracleAdapter.connect(oracle).submitReport(1, parseEther("32"), 0, ts);
 
-      await expect(oracleAdapter.connect(oracle).submitReport(1, parseEther("32"), ts)).to.be.revertedWithCustomError(
+      await expect(oracleAdapter.connect(oracle).submitReport(1, parseEther("32"), 0, ts)).to.be.revertedWithCustomError(
         oracleAdapter,
         "NonMonotonicReportTimestamp",
       );
@@ -408,10 +409,10 @@ describe("SharedStake V2 adversarial", () => {
 
       const firstBlk = await ethers.provider.getBlock("latest");
       const firstTs = firstBlk!.timestamp - 30; // beacon slot timestamps are always in the past
-      await oracleAdapter.connect(oracle).submitReport(1, parseEther("32"), firstTs);
+      await oracleAdapter.connect(oracle).submitReport(1, parseEther("32"), 0, firstTs);
 
       await expect(
-        oracleAdapter.connect(oracle).submitReport(1, parseEther("32"), firstTs + 1),
+        oracleAdapter.connect(oracle).submitReport(1, parseEther("32"), 0, firstTs + 1),
       ).to.be.revertedWithCustomError(oracleAdapter, "ReportTooFrequent");
     });
   });
