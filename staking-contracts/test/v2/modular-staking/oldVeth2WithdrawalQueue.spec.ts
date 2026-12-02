@@ -107,7 +107,18 @@ describe("OldVeth2WithdrawalQueue", () => {
     it("Q2 hands FINALIZER to the keeper and GUARDIAN to the guardian multisig, keeping the last guardian", async () => {
       // 023 runs after 015 in a full deploy; re-running 015 alone then hands the queue over (idempotent for the rest).
       await hre.deployments.fixture(["modular-staking", "oldVeth2WithdrawalQueue"]);
+      const {verifyDeployment} = await import("../../../scripts/verify-deployment");
+      const late = await verifyDeployment(hre);
+      expect(late.configFailures).to.include("OldVeth2WithdrawalQueue: timelock lacks DEFAULT_ADMIN_ROLE");
+      expect(late.failures.some((f: any) => f.contractName === "OldVeth2WithdrawalQueue" && f.isEOA)).to.equal(true);
       await handover(hre as any);
+      const after = await verifyDeployment(hre);
+      expect(after.configFailures.filter((f: string) => f.startsWith("OldVeth2WithdrawalQueue"))).to.deep.equal([]);
+      // Locally the guardian multisig is the EOA alice, which verify flags on every contract; nothing else may remain.
+      const queueFailures = after.failures.filter((f: any) => f.contractName === "OldVeth2WithdrawalQueue");
+      expect(queueFailures.map((f: any) => [f.role, f.roleHolder])).to.deep.equal([["GUARDIAN", alice.address]]);
+      expect(after.checks.some((f: any) => f.contractName === "OldVeth2WithdrawalQueue" && f.role === "GUARDIAN"))
+        .to.equal(true);
       const q = await ethers.getContractAt(
         "OldVeth2WithdrawalQueue",
         (await hre.deployments.get("OldVeth2WithdrawalQueue")).address,
