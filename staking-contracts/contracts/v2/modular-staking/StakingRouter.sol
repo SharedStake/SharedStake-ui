@@ -132,7 +132,9 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
 
     /// @notice Sanity bound (basis points) on per-report beacon balance gains.
     ///         A module reporting `newBeaconBalance > prior * (1 + maxDeltaBps/10000)`
-    ///         reverts. Prevents a compromised/buggy module from inflating
+    ///         defers surplus creditable EL receipts at the module, or reverts if the
+    ///         excess is CL-only without a live GOV gain override (`setGainOverride`)
+    ///         covering the gain. Prevents a compromised/buggy module from inflating
     ///         `totalPooledEther` and diluting all stakers' shares.
     ///         Default 100 = 1% (safe for mainnet). Can be raised temporarily
     ///         via governance during high-reward periods (e.g. post-Merge).
@@ -146,7 +148,8 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     uint256 public maxTotalPooledEther;
 
     /// @notice Largest net loss one report may book, in bps of the module baseline. Larger
-    ///         losses need a live GUARDIAN override. Default 1000 = 10%.
+    ///         losses need a live GUARDIAN loss override (`setLossOverride`), bounded by its
+    ///         amount. Default 1000 = 10%.
     uint256 public maxLossBps;
 
     /// @notice Reference timestamp of the latest accepted report per validator module.
@@ -155,9 +158,12 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     struct LossOverride {
         uint256 maxLoss;
         uint256 expiry;
+        bool gain;
     }
 
-    /// @notice Single-use GUARDIAN allowance for one |delta| (gain with CL-only excess or net loss) above the cap, per module.
+    /// @notice Single-use per-module cap override: `gain == true` (GOV-set via `setGainOverride`)
+    ///         allows one over-cap CL-only gain; `gain == false` (GUARDIAN-set via `setLossOverride`)
+    ///         allows one over-cap net loss.
     mapping(bytes32 => LossOverride) public lossOverride;
 
     /// @dev Registered validator-type module ids (for `minValidatorReportRefTime`).
@@ -187,6 +193,7 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     event BeaconDepositNotified(bytes32 indexed moduleId, uint256 amount);
     event ModuleCreditBooked(bytes32 indexed moduleId, uint256 credited, uint256 uncreditedCarry);
     event LossOverrideSet(bytes32 indexed moduleId, uint256 maxLoss, uint256 expiry);
+    event GainOverrideSet(bytes32 indexed moduleId, uint256 maxGain, uint256 expiry);
     event LossOverrideConsumed(bytes32 indexed moduleId, uint256 loss);
     event MaxLossBpsSet(uint256 newValue);
     event FeeControllerSet(address indexed feeController);
@@ -424,12 +431,14 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     ///      `creditable` is absorbed module ETH the oracle's cumulative figure lets us credit.
     ///      When `ST_TOKEN.getTotalShares() == 0`, nothing is credited (carry stays uncredited at
     ///      the module). Gains (CL + credited) above `maxDeltaBps` of the baseline defer the surplus
-    ///      credit (carry stays uncredited at the module); a CL-only excess needs a live GUARDIAN
-    ///      override covering the gain (bounds |delta| in either direction) or reverts. Net losses
-    ///      above `maxLossBps` also need a live GUARDIAN override. Any accepted loss report (or a
-    ///      gain report that uses it) clears the override. The loss cap is per report (adapters
-    ///      enforce the minimum report interval); the adapters' `maxSlashBps` is no longer used.
-    ///      A zero baseline requires a live override for CL recovery when shares exist.
+    ///      credit (carry stays uncredited at the module); a CL-only excess needs a live GOV gain
+    ///      override (`gain == true`) covering the gain (bounded by its amount) or reverts. Net
+    ///      losses above `maxLossBps` need a live GUARDIAN loss override (`gain == false`) covering
+    ///      `netLoss`. A loss override never authorises a gain and a gain override never authorises
+    ///      a loss. Any accepted loss report (or a gain report that uses it) clears the override.
+    ///      The loss cap is per report (adapters enforce the minimum report interval); the adapters'
+    ///      `maxSlashBps` is no longer used. A zero baseline requires a live GOV gain override for
+    ///      CL recovery when shares exist.
     function reportModuleBeaconBalance(
         bytes32 moduleId,
         uint256 newTarget,
@@ -464,7 +473,7 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
                     uint256 excess = gain - cap;
                     if (excess > creditable) {
                         LossOverride storage o = lossOverride[moduleId];
-                        if (o.expiry < block.timestamp || o.maxLoss < gain) {
+                        if (!o.gain || o.expiry < block.timestamp || o.maxLoss < gain) {
                             if (prior == 0) revert BeaconBaselineNotInitialized(moduleId, newTarget);
                             revert BeaconReportSanityFailed(moduleId, (gain * 10000) / prior, maxDeltaBps);
                         }
@@ -490,18 +499,13 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
             uint256 lossCap = (prior * maxLossBps) / 10000;
             if (netLoss > lossCap) {
                 LossOverride storage o = lossOverride[moduleId];
-                if (o.expiry < block.timestamp || o.maxLoss < netLoss) {
+                if (o.gain || o.expiry < block.timestamp || o.maxLoss < netLoss) {
                     revert NetLossExceedsCap(moduleId, netLoss, lossCap);
                 }
                 emit LossOverrideConsumed(moduleId, netLoss);
             }
             delete lossOverride[moduleId];
-            if (currentPooled <= netLoss) {
-                emit PoolInsolvent(moduleId, netLoss, currentPooled);
-                ST_TOKEN.setTotalPooledEther(0);
-            } else {
-                ST_TOKEN.setTotalPooledEther(currentPooled - netLoss);
-            }
+            _applyPoolLoss(moduleId, currentPooled, netLoss);
             delta = _signedDelta(netLoss, true);
         }
 
@@ -814,32 +818,24 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     }
 
     function _consumeInflow(bytes32 moduleId, uint256 amount) internal {
-        InflowLimitConfig storage cfg = moduleInflowLimitConfig[moduleId];
-        if (cfg.windowSeconds == 0 || cfg.maxInflowEthPerWindow == 0) {
-            return;
-        }
-
-        InflowWindowState storage windowState = moduleInflowWindowState[moduleId];
-        if (windowState.windowStart == 0 || block.timestamp - windowState.windowStart >= cfg.windowSeconds) {
-            windowState.windowStart = block.timestamp;
-            windowState.inflowEth = 0;
-        }
-
-        uint256 newInflow = windowState.inflowEth + amount;
-        if (newInflow > cfg.maxInflowEthPerWindow) {
-            revert InflowLimitExceeded(moduleId, newInflow, cfg.maxInflowEthPerWindow);
-        }
-
-        windowState.inflowEth = newInflow;
+        _consumeWindow(moduleInflowLimitConfig[moduleId], moduleInflowWindowState[moduleId], amount, moduleId, false);
     }
 
     function _consumeGlobalInflow(uint256 amount) internal {
-        InflowLimitConfig storage cfg = globalInflowLimitConfig;
+        _consumeWindow(globalInflowLimitConfig, globalInflowWindowState, amount, bytes32(0), true);
+    }
+
+    function _consumeWindow(
+        InflowLimitConfig storage cfg,
+        InflowWindowState storage windowState,
+        uint256 amount,
+        bytes32 moduleId,
+        bool isGlobal
+    ) private {
         if (cfg.windowSeconds == 0 || cfg.maxInflowEthPerWindow == 0) {
             return;
         }
 
-        InflowWindowState storage windowState = globalInflowWindowState;
         if (windowState.windowStart == 0 || block.timestamp - windowState.windowStart >= cfg.windowSeconds) {
             windowState.windowStart = block.timestamp;
             windowState.inflowEth = 0;
@@ -847,7 +843,8 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
 
         uint256 newInflow = windowState.inflowEth + amount;
         if (newInflow > cfg.maxInflowEthPerWindow) {
-            revert GlobalInflowLimitExceeded(newInflow, cfg.maxInflowEthPerWindow);
+            if (isGlobal) revert GlobalInflowLimitExceeded(newInflow, cfg.maxInflowEthPerWindow);
+            revert InflowLimitExceeded(moduleId, newInflow, cfg.maxInflowEthPerWindow);
         }
 
         windowState.inflowEth = newInflow;
@@ -880,11 +877,8 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         return newPooled;
     }
 
-    function _syncAllLSTModules(uint256 currentPooled) internal returns (uint256 syncedPooled) {
-        syncedPooled = currentPooled;
-        for (uint256 i; i < _lstModuleIds.length; ++i) {
-            syncedPooled = _syncLSTModuleToCurrent(_lstModuleIds[i], syncedPooled);
-        }
+    function _syncAllLSTModules(uint256 currentPooled) internal returns (uint256) {
+        return _syncAllLSTModulesExcept(bytes32(0), currentPooled);
     }
 
     function _syncAllLSTModulesExcept(
@@ -906,6 +900,15 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         return _syncLSTModuleTo(moduleId, currentPooled, IStakingModule(m.addr).totalEth());
     }
 
+    function _applyPoolLoss(bytes32 moduleId, uint256 currentPooled, uint256 loss) private returns (uint256 postPool) {
+        if (currentPooled <= loss) {
+            emit PoolInsolvent(moduleId, loss, currentPooled);
+        } else {
+            postPool = currentPooled - loss;
+        }
+        ST_TOKEN.setTotalPooledEther(postPool);
+    }
+
     function _syncLSTModuleTo(
         bytes32 moduleId,
         uint256 currentPooled,
@@ -924,15 +927,7 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
         }
 
         uint256 loss = previousEth - currentEth;
-        if (currentPooled <= loss) {
-            emit PoolInsolvent(moduleId, loss, currentPooled);
-            ST_TOKEN.setTotalPooledEther(0);
-            emit ModuleAccountingSynced(moduleId, previousEth, currentEth, _signedDelta(loss, true));
-            return 0;
-        }
-
-        syncedPooled = currentPooled - loss;
-        ST_TOKEN.setTotalPooledEther(syncedPooled);
+        syncedPooled = _applyPoolLoss(moduleId, currentPooled, loss);
         emit ModuleAccountingSynced(moduleId, previousEth, currentEth, _signedDelta(loss, true));
     }
 
@@ -1152,8 +1147,8 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     /// @notice Update the per-report sanity bound on beacon-balance gains.
     /// @param bps New maximum gain in basis points (10000 = 100%).
     ///         Hard ceiling at 1000 (10%) on this setting; values above 1000 revert regardless of GOV.
-    ///         A live GUARDIAN `lossOverride` lets one CL-only gain above this cap through, bounded
-    ///         only by that override's `maxLoss` (see `setLossOverride`).
+    ///         A live GOV gain override (`setGainOverride`) lets one CL-only gain above this cap
+    ///         through, bounded by that override's `maxGain`.
     function setMaxDeltaBps(uint256 bps) external onlyRole(GOV) {
         if (bps > 1000) revert Errors.InvalidAmount();
         maxDeltaBps = bps;
@@ -1161,20 +1156,35 @@ contract StakingRouter is Initializable, UUPSUpgradeable, AccessControlUpgradeab
     }
 
     /// @notice Set the per-report net-loss cap (bps of the module baseline).
+    ///         Losses above this cap need a live GUARDIAN loss override (`setLossOverride`).
     function setMaxLossBps(uint256 bps) external onlyRole(GOV) {
         if (bps > 10000) revert Errors.InvalidAmount();
         maxLossBps = bps;
         emit MaxLossBpsSet(bps);
     }
 
-    /// @notice Allow one |delta| (gain with CL-only excess or net loss) of at most `maxLoss` on `moduleId` until `expiry`.
+    /// @notice Allow one net loss above `maxLossBps` of at most `maxLoss` on `moduleId` until `expiry`.
     /// @dev GUARDIAN (fast path, not the timelock). Expiry is at most 3 days ahead.
-    ///      Single-use: bounds |delta| in either direction and is cleared on use (or on any accepted loss report).
+    ///      Loss-only: does not authorise over-cap gains. Single-use and cleared on any accepted loss report.
     function setLossOverride(bytes32 moduleId, uint256 maxLoss, uint256 expiry) external onlyRole(GUARDIAN) {
+        _setOverride(moduleId, maxLoss, expiry, false);
+        emit LossOverrideSet(moduleId, maxLoss, expiry);
+    }
+
+    /// @notice Allow one CL-only gain (or zero-baseline recovery) above `maxDeltaBps` of at most
+    ///         `maxGain` on `moduleId` until `expiry`.
+    /// @dev GOV only. Expiry is at most 3 days ahead. Replaces any existing override on `moduleId`.
+    ///      Gain-only: does not authorise over-cap losses. Single-use and cleared on consumption or
+    ///      any accepted loss report.
+    function setGainOverride(bytes32 moduleId, uint256 maxGain, uint256 expiry) external onlyRole(GOV) {
+        _setOverride(moduleId, maxGain, expiry, true);
+        emit GainOverrideSet(moduleId, maxGain, expiry);
+    }
+
+    function _setOverride(bytes32 moduleId, uint256 maxDelta, uint256 expiry, bool gain) internal {
         _requireModuleRegistered(moduleId);
         if (expiry > block.timestamp + 3 days) revert Errors.InvalidAmount();
-        lossOverride[moduleId] = LossOverride({maxLoss: maxLoss, expiry: expiry});
-        emit LossOverrideSet(moduleId, maxLoss, expiry);
+        lossOverride[moduleId] = LossOverride({maxLoss: maxDelta, expiry: expiry, gain: gain});
     }
 
     /// @notice Set a global cap on totalPooledEther. 0 = unlimited.

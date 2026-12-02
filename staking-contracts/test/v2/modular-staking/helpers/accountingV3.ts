@@ -34,6 +34,7 @@ export const ROUTER_ABI = [
   "function moduleBeaconBalance(bytes32) view returns (uint256)",
   "function setMaxDeltaBps(uint256)",
   "function setLossOverride(bytes32,uint256,uint256)",
+  "function setGainOverride(bytes32,uint256,uint256)",
   "function minValidatorReportRefTime() view returns (uint256)",
   "function setFeeController(address)",
 ];
