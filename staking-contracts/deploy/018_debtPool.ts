@@ -8,6 +8,7 @@ import {
   WstToken__factory,
 } from "../types";
 import {resolveGovernanceAddress} from "../helpers/governance";
+import {waitForMined} from "../helpers/moduleDeployment";
 
 /**
  * Deploys the DebtPool contract for Merkle tree debt distribution.
@@ -37,7 +38,9 @@ const func: DeployFunction = async hre => {
 
   // Update FeeController.setRecipients() to wire in DebtPool address
   const feeController = await connect(FeeController__factory);
-  try {
+  const debtPoolAddress = debtPool.target as string;
+  const currentDebtPool = await feeController.debtPool();
+  if (currentDebtPool.toLowerCase() !== debtPoolAddress.toLowerCase()) {
     // Read current recipients
     const currentRecipients = await feeController.getRecipients();
     const treasury = currentRecipients[0];
@@ -46,16 +49,24 @@ const func: DeployFunction = async hre => {
 
     console.log("  Updating FeeController recipients to include DebtPool...");
     const govSigner = accounts.multiSig ?? accounts.deployer;
-    await feeController
-      .connect(govSigner)
-      .setRecipients(treasury, operator, referralRegistry, debtPool.target as string);
-    console.log(`  FeeController debtPool recipient set to ${debtPool.target}`);
-  } catch (e) {
-    console.log("  FeeController.setRecipients() failed or not available; manual configuration required.");
-    console.error(e);
+    await waitForMined(
+      feeController
+        .connect(govSigner)
+        .setRecipients(treasury, operator, referralRegistry, debtPoolAddress),
+    );
+    console.log(`  FeeController debtPool recipient set to ${debtPoolAddress}`);
+  } else {
+    console.log(`  FeeController debtPool recipient already set to ${debtPoolAddress}`);
   }
 
-  console.log(`  DebtPool deployed at: ${debtPool.target}`);
+  const wiredDebtPool = await feeController.debtPool();
+  if (wiredDebtPool.toLowerCase() !== debtPoolAddress.toLowerCase()) {
+    throw new Error(
+      `FeeController.debtPool() assertion failed: got ${wiredDebtPool}, expected ${debtPoolAddress}`,
+    );
+  }
+
+  console.log(`  DebtPool deployed at: ${debtPoolAddress}`);
 };
 
 export default func;

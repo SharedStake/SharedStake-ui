@@ -1,4 +1,5 @@
-import {ethers} from "hardhat";
+import hre from "hardhat";
+import type {HardhatRuntimeEnvironment} from "hardhat/types";
 
 /**
  * Post-deployment role assertion script for SharedStake V2 mainnet readiness.
@@ -22,21 +23,48 @@ interface RoleCheck {
   isEOA: boolean;
 }
 
-async function main() {
-  console.log("\n=== Post-Deployment Role Assertion ===\n");
+const ADMIN_CLASS_ROLES = new Set(["DEFAULT_ADMIN_ROLE", "GOV", "GUARDIAN", "MINTER"]);
 
-  const deployments = await ethers.getDeployments();
+/** Failures for any of `signers` still holding EXECUTOR_ROLE or CANCELLER_ROLE on the timelock. */
+export async function timelockSignerRoleFailures(
+  hreInstance: HardhatRuntimeEnvironment,
+  timelockAddress: string,
+  signers: string[],
+): Promise<string[]> {
+  const timelock = await hreInstance.ethers.getContractAt("TimelockController", timelockAddress);
+  const out: string[] = [];
+  for (const roleName of ["EXECUTOR_ROLE", "CANCELLER_ROLE"]) {
+    const role = await timelock[roleName]();
+    for (const s of signers) {
+      if (await timelock.hasRole(role, s)) out.push(`GovernanceTimelock: bootstrap signer ${s} still holds ${roleName}`);
+    }
+  }
+  return out;
+}
+
+export async function verifyDeployment(hreInstance: HardhatRuntimeEnvironment = hre): Promise<{
+  checks: RoleCheck[];
+  failures: RoleCheck[];
+  configFailures: string[];
+}> {
+  const {ethers: ethersClient, deployments: deploymentsManager} = hreInstance;
+  const deployments = await deploymentsManager.all();
   const failures: RoleCheck[] = [];
   const checks: RoleCheck[] = [];
   const configFailures: string[] = [];
 
   // Helper to check if address is EOA
   const isEOA = async (address: string): Promise<boolean> => {
-    const code = await ethers.provider.getCode(address);
+    const code = await ethersClient.provider.getCode(address);
     return code === "0x";
   };
 
   // Helper to check role holders
+  // Known deploy accounts (named accounts) plus V2_VERIFY_EXTRA_EOAS (comma-separated).
+  const named = await hreInstance.getNamedAccounts();
+  const extra = (process.env.V2_VERIFY_EXTRA_EOAS ?? "").split(",").map(a => a.trim()).filter(Boolean);
+  const candidates = [...new Set([...Object.values(named), ...extra].map(a => ethersClient.getAddress(a)))];
+
   const checkRole = async (
     contractName: string,
     contractAddress: string,
@@ -44,40 +72,30 @@ async function main() {
     roleName: string,
   ) => {
     try {
-      const contract = await ethers.getContractAt("AccessControl", contractAddress);
+      const contract = await ethersClient.getContractAt("AccessControl", contractAddress);
 
       let roleBytes: string;
       if (typeof roleIdentifier === "string") {
         if (roleIdentifier === "DEFAULT_ADMIN_ROLE") {
           roleBytes = await contract.DEFAULT_ADMIN_ROLE();
         } else {
-          roleBytes = ethers.keccak256(ethers.toUtf8Bytes(roleIdentifier));
+          roleBytes = ethersClient.keccak256(ethersClient.toUtf8Bytes(roleIdentifier));
         }
       } else {
         roleBytes = roleIdentifier[0]; // Assume pre-hashed
       }
 
-      const roleHolderCount = await contract.getRoleMemberCount(roleBytes);
-      for (let i = 0; i < roleHolderCount; i++) {
-        const holder = await contract.getRoleMember(roleBytes, i);
+      // V3 contracts use non-enumerable AccessControl: test each known deploy account with hasRole.
+      for (const holder of candidates) {
+        if (!(await contract.hasRole(roleBytes, holder))) continue;
         const holderIsEOA = await isEOA(holder);
-
-        const check: RoleCheck = {
-          contractName,
-          contractAddress,
-          role: roleName,
-          roleHolder: holder,
-          isEOA: holderIsEOA,
-        };
+        const check: RoleCheck = {contractName, contractAddress, role: roleName, roleHolder: holder, isEOA: holderIsEOA};
         checks.push(check);
-
-        if (holderIsEOA) {
-          failures.push(check);
-        }
+        // Operational roles (ORACLE, NODE_OPERATOR, SUBMITTER) may be EOAs; admin-class roles may not.
+        if (holderIsEOA && ADMIN_CLASS_ROLES.has(roleName)) failures.push(check);
       }
     } catch (error) {
-      // Contract might not be deployed or not have AccessControl
-      console.log(`  Skipping ${contractName}.${roleName}: ${error}`);
+      configFailures.push(`${contractName}.${roleName}: role check failed: ${error}`);
     }
   };
 
@@ -89,7 +107,7 @@ async function main() {
     getterName: string,
   ) => {
     try {
-      const contract = await ethers.getContractAt("VoteEscrowV2", contractAddress);
+      const contract = await ethersClient.getContractAt("VoteEscrowV2", contractAddress);
       const holder = await contract[getterName]();
       const holderIsEOA = await isEOA(holder);
 
@@ -209,7 +227,7 @@ async function main() {
   const stakingRouterDeployment = deployments.StakingRouter;
   const withdrawalQueueDeployment = deployments.WithdrawalQueueV2;
   if (stakingRouterDeployment?.address && withdrawalQueueDeployment?.address) {
-    const withdrawalQueue = await ethers.getContractAt("WithdrawalQueueV2", withdrawalQueueDeployment.address);
+    const withdrawalQueue = await ethersClient.getContractAt("WithdrawalQueueV2", withdrawalQueueDeployment.address);
     const syncer = await withdrawalQueue.accountingSyncer();
     if (syncer.toLowerCase() !== stakingRouterDeployment.address.toLowerCase()) {
       configFailures.push(
@@ -221,21 +239,21 @@ async function main() {
   // Queue wiring: router set, module is an allowlisted funder and points at the queue.
   const vmDeployment = deployments.ValidatorModule;
   if (stakingRouterDeployment?.address && withdrawalQueueDeployment?.address && vmDeployment?.address) {
-    const queue = await ethers.getContractAt("WithdrawalQueueV2", withdrawalQueueDeployment.address);
+    const queue = await ethersClient.getContractAt("WithdrawalQueueV2", withdrawalQueueDeployment.address);
     if ((await queue.router()).toLowerCase() !== stakingRouterDeployment.address.toLowerCase()) {
       configFailures.push(`WithdrawalQueueV2.router is ${await queue.router()}; expected ${stakingRouterDeployment.address}`);
     }
     if (!(await queue.isFunder(vmDeployment.address))) {
       configFailures.push(`WithdrawalQueueV2.isFunder(ValidatorModule ${vmDeployment.address}) is false`);
     }
-    const vm = await ethers.getContractAt("ValidatorModule", vmDeployment.address);
+    const vm = await ethersClient.getContractAt("ValidatorModule", vmDeployment.address);
     if ((await vm.withdrawalQueue()).toLowerCase() !== withdrawalQueueDeployment.address.toLowerCase()) {
       configFailures.push(`ValidatorModule.withdrawalQueue is ${await vm.withdrawalQueue()}; expected ${withdrawalQueueDeployment.address}`);
     }
     // Bootstrap: dead shares must exist (router seeded before any pause).
     const stDeployment = deployments.StToken;
     if (stDeployment?.address) {
-      const st = await ethers.getContractAt("StToken", stDeployment.address);
+      const st = await ethersClient.getContractAt("StToken", stDeployment.address);
       const dead = await st.sharesOf("0x000000000000000000000000000000000000dEaD");
       if (dead < 1_000_000_000n) configFailures.push(`StToken dead shares ${dead} < 1e9; router was not seeded`);
     }
@@ -245,13 +263,59 @@ async function main() {
   for (const moduleName of ["ValidatorModule", "DVTModule"]) {
     const moduleDeployment = deployments[moduleName];
     if (!moduleDeployment?.address) continue;
-    const mod = await ethers.getContractAt(moduleName, moduleDeployment.address);
+    const mod = await ethersClient.getContractAt(moduleName, moduleDeployment.address);
     const expected = `0x010000000000000000000000${moduleDeployment.address.replace(/^0x/i, "").toLowerCase()}`;
     const creds: string = await mod.expectedWithdrawalCredentials();
     if (creds.toLowerCase() !== expected) {
       configFailures.push(`${moduleName}.expectedWithdrawalCredentials is ${creds}; expected derived ${expected}`);
     }
   }
+
+  // FeeController -> DebtPool recipient wiring.
+  const feeControllerDeployment = deployments.FeeController;
+  const debtPoolDeployment = deployments.DebtPool;
+  if (feeControllerDeployment?.address && debtPoolDeployment?.address) {
+    const feeController = await ethersClient.getContractAt("FeeController", feeControllerDeployment.address);
+    const wiredDebtPool: string = await feeController.debtPool();
+    if (wiredDebtPool.toLowerCase() !== debtPoolDeployment.address.toLowerCase()) {
+      configFailures.push(
+        `FeeController.debtPool is ${wiredDebtPool}; expected DebtPool ${debtPoolDeployment.address}`,
+      );
+    }
+  }
+
+  // Bootstrap signer must not keep timelock EXECUTOR/CANCELLER after handover (015 renounces them on non-local
+  // networks only, so this is enforced off local networks).
+  const isLocalNet = hreInstance.network.tags?.hardhat || hreInstance.network.name === "localhost";
+  if (!isLocalNet && deployments.GovernanceTimelock?.address) {
+    const eoas: string[] = [];
+    for (const a of candidates) if (await isEOA(a)) eoas.push(a);
+    configFailures.push(...(await timelockSignerRoleFailures(hreInstance, deployments.GovernanceTimelock.address, eoas)));
+  }
+
+  // ETH-only launch profile: no LST module may be deployed or registered.
+  if (["1", "true", "yes"].includes((process.env.V2_ETH_ONLY ?? "").trim().toLowerCase())) {
+    if (deployments.LSTWrapModule?.address) {
+      configFailures.push(`V2_ETH_ONLY: LSTWrapModule is deployed at ${deployments.LSTWrapModule.address}`);
+    }
+    if (stakingRouterDeployment?.address) {
+      const router = await ethersClient.getContractAt("StakingRouter", stakingRouterDeployment.address);
+      const lstId = ethersClient.keccak256(ethersClient.toUtf8Bytes("LST_WRAP_STETH"));
+      const [lstAddr] = await router.modules(lstId);
+      if (lstAddr !== ethersClient.ZeroAddress) {
+        configFailures.push(`V2_ETH_ONLY: StakingRouter has module LST_WRAP_STETH registered at ${lstAddr}`);
+      }
+    }
+  }
+
+  return {checks, failures, configFailures};
+}
+
+
+async function main() {
+  console.log("\n=== Post-Deployment Role Assertion ===\n");
+
+  const {checks, failures, configFailures} = await verifyDeployment(hre);
 
   console.log(`\nChecked ${checks.length} role assignments.\n`);
 
@@ -277,9 +341,11 @@ async function main() {
   }
 }
 
-main()
-  .then(() => process.exit(0))
-  .catch(error => {
-    console.error(error);
-    process.exit(1);
-  });
+if (require.main === module) {
+  main()
+    .then(() => process.exit(0))
+    .catch(error => {
+      console.error(error);
+      process.exit(1);
+    });
+}
