@@ -420,8 +420,6 @@ stakingRouter.setMaxDeltaBps(100);
 
 ```solidity
 oracleAdapter.setMaxStaleness(3600);      // 1 hour
-oracleAdapter.setMaxDriftBps(100);        // 1% max gain
-oracleAdapter.setMaxSlashBps(500);        // 5% max slash
 ```
 
 #### Step 21: Configure Module Caps

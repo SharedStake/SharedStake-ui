@@ -26,7 +26,7 @@ The V2 modular staking contracts are **well-architected with strong security fun
 | Role | StakingCore | StakingRouter | WithdrawalQueueV2 | FeeController | OracleAdapter | QuorumOracleAdapter | ValidatorModule | LSTWrapModule |
 |---|---|---|---|---|---|---|---|---|
 | DEFAULT_ADMIN_ROLE | ✅ deployer→gov | ✅ deployer→gov | ✅ deployer→gov | ✅ deployer→gov | ✅ deployer→gov | ✅ deployer→gov | ✅ deployer→gov | ✅ deployer→gov |
-| GOV | ✅ setFeeController, unpause | ✅ registerModule, setFeeController, setMintCap, setMaxDeltaBps, setMaxTotalPooledEther, setModuleInflowLimit, setPolicyRegistry, setModulePolicy, setDefaultModule, unpauseModule, unpause | ✅ setBunkerMaxRequestsPerFinalize, setBunkerMinRequestAge | ✅ setFee, setRecipients | ✅ setMaxStaleness, setMaxDriftBps, setMaxSlashBps, addSubmitter, removeSubmitter | ✅ setQuorum, setMaxStaleness, setMaxDriftBps, setMaxSlashBps, addSubmitter, removeSubmitter | ✅ unpause | ✅ setPriceOracle, setMaxOracleAge, unpause |
+| GOV | ✅ setFeeController, unpause | ✅ registerModule, setFeeController, setMintCap, setMaxDeltaBps, setMaxTotalPooledEther, setModuleInflowLimit, setPolicyRegistry, setModulePolicy, setDefaultModule, unpauseModule, unpause | ✅ setBunkerMaxRequestsPerFinalize, setBunkerMinRequestAge | ✅ setFee, setRecipients | ✅ setMaxStaleness, addSubmitter, removeSubmitter | ✅ setQuorum, setMaxStaleness, addSubmitter, removeSubmitter | ✅ unpause | ✅ setPriceOracle, setMaxOracleAge, unpause |
 | ORACLE | ✅ reportBeacon | ✅ N/A (reports come from module callbacks) | ✅ updateModeFromOracle | ❌ | ✅ SUBMITTER submits reports | ✅ SUBMITTER votes on reports | ✅ reportBeacon | ❌ |
 | GUARDIAN | ✅ pause | ✅ pause, pauseModule, emergencyPauseAll | ✅ finalize (payable) | ❌ | ❌ | ❌ | ✅ pause | ✅ pause |
 | NODE_OPERATOR | ✅ notifyBeaconDeposit | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ depositToBeaconChain | ❌ |
@@ -102,7 +102,7 @@ The V2 modular staking contracts are **well-architected with strong security fun
 #### LOW-06: `StakingCore.reportBeacon()` has weak maxPlausible check
 **File:** `StakingCore.sol`
 **Finding:** `maxPlausible = newBeaconValidators * 32 ether * 2` allows balances up to 2× expected. For a large validator set (e.g., 1000 validators), this permits `64,000 ETH` of distortion.
-**Impact:** Low — this is a sanity check, not a security bound. The real protection comes from `maxDeltaBps` and `maxSlashBps` in the OracleAdapter.
+**Impact:** Low — this is a sanity check, not a security bound. The real protection comes from `maxDeltaBps` and `maxLossBps` in the StakingRouter.
 **Fix:** Consider making the multiplier configurable or tighter (e.g., 1.5×).
 
 #### LOW-07: `WithdrawalQueueV2.finalize()` sends excess ETH back with `.sendValue()`
@@ -145,8 +145,7 @@ Between `burnShares` and `setTotalPooledEther`, a reentrant call could observe i
 | Check | Implementation | Status |
 |---|---|---|
 | Staleness | `reportAge > maxStalenessSeconds` | ✅ |
-| Drift (gain) | `gainBps = ((newAvg - prevAvg) * 10000) / prevAvg` | ✅ |
-| Slash (loss) | `lossBps = ((lastBeaconBalance - beaconBalance) * 10000) / lastBeaconBalance` | ✅ |
+| Gain / loss per report | capped in StakingRouter (`maxDeltaBps`, `maxLossBps`), not in the adapter | ✅ |
 | Future timestamp | `reportTimestamp > block.timestamp` revert | ✅ FIXED |
 
 #### LOW-11: `OracleAdapter.submitReport()` does not reject future timestamps

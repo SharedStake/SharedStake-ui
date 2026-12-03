@@ -69,7 +69,6 @@ contract ValidatorModule is Initializable, UUPSUpgradeable, AccessControlUpgrade
     uint256 internal _beaconBalance; // last reported sum of validator balances
     uint256 internal _beaconValidators; // last reported validator count
     uint256 internal _depositedValidatorCount; // number of validator deposits ever pushed on beacon
-    bytes32 private __deprecated_expectedWithdrawalCredentials; // slot kept; credentials are now derived
     mapping(bytes32 => bool) internal _depositedPubkeys; // keccak256(pubkey) → already deposited
     IOperatorRegistry public operatorRegistry; // Optional operator registry for bond-based access
     mapping(bytes32 => bool) public approvedPubkeys; // keccak256(pubkey) → pre-approved for deposit

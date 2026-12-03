@@ -62,8 +62,8 @@ cast call $ORACLE "maxStalenessSeconds()(uint256)"
 cast call $ORACLE "lastReportTimestamp()(uint256)"
 
 # 2. Have the SUBMITTER bot push a fresh report.
-cast send $ORACLE "submitReport(uint256,uint256,uint256)" \
-    $BEACON_VALIDATORS $BEACON_BALANCE $REPORT_TS --from $SUBMITTER
+cast send $ORACLE "submitReport(uint256,uint256,uint256,uint256)" \
+    $BEACON_VALIDATORS $BEACON_BALANCE $CUMULATIVE_RECEIVED $REPORT_TS --from $SUBMITTER
 
 # 3. (Optional, GOV-only) widen the window if recovery requires it.
 cast send $ORACLE "setMaxStaleness(uint256)" $NEW_SECS --from $GOV
@@ -77,22 +77,20 @@ triple — coordinate with all submitters before broadcasting.
 
 ## 3. Slash Event Response
 
-Trigger: an oracle report would reduce total beacon balance by more than
-`maxSlashBps` (default 5%). The adapter reverts `SlashTooLarge(actual,max)`,
-so the system is _frozen on stale data_ until GOV explicitly authorizes the
-loss.
+Trigger: an oracle report would reduce a module's beacon balance by more than
+the router's `maxLossBps`. `StakingRouter.reportModuleBeaconBalance` reverts, so
+the system is _frozen on stale data_ until a GUARDIAN loss override authorizes it.
 
 ```bash
-# 1. Confirm the loss size off-chain, then raise the cap to permit the report.
-cast call $ORACLE "maxSlashBps()(uint256)"
-cast send $ORACLE "setMaxSlashBps(uint256)" $NEW_BPS --from $GOV
+# 1. Confirm the loss size off-chain, then authorize it for a bounded window.
+cast call $ROUTER "maxLossBps()(uint256)"
+cast send $ROUTER "setLossOverride(bytes32,uint256,uint256)" $MODULE_ID $MAX_LOSS_WEI $DURATION_SECONDS --from $GUARDIAN
 
 # 2. Resubmit the report.
-cast send $ORACLE "submitReport(uint256,uint256,uint256)" \
-    $BEACON_VALIDATORS $BEACON_BALANCE $REPORT_TS --from $SUBMITTER
+cast send $ORACLE "submitReport(uint256,uint256,uint256,uint256)" \
+    $BEACON_VALIDATORS $BEACON_BALANCE $CUMULATIVE_RECEIVED $REPORT_TS --from $SUBMITTER
 
-# 3. Reset the cap back to the safe baseline.
-cast send $ORACLE "setMaxSlashBps(uint256)" 500 --from $GOV
+# The override is cleared by the accepted loss report; it also expires on its own.
 ```
 
 **Downstream:** share price (`pricePerShare`) drops on next rebase; queued
@@ -167,7 +165,7 @@ read calls unless flagged `[write]`.
 2. **Role wiring on `StToken`** — `MINTER` granted to `StakingCore` and `WithdrawalQueueV2`; no other `MINTER` holders.
 3. **Role wiring on every contract** — `DEFAULT_ADMIN_ROLE`, `GOV`, `GUARDIAN` resolve to the GOV multisig (or the agreed multisig set). EOA deployer has been renounced.
 4. **Oracle wiring** — `StakingCore.ORACLE()` returns the deployed `OracleAdapter` / `QuorumOracleAdapter`; `submitReport` from the SUBMITTER key dry-runs successfully on a fork.
-5. **Oracle staleness window** — `maxStalenessSeconds` is the production value (not the test default) and `maxSlashBps` is 500.
+5. **Oracle staleness window** — `maxStalenessSeconds` is the production value (not the test default) and the router `maxLossBps` is the intended value.
 6. **FeeController wired** — `StakingCore.feeController()` returns the deployed `FeeController`, fee bps + recipient match the governance proposal.
 7. **Pause smoke test [write]** — GUARDIAN pauses one selector on `StakingCore`, confirms revert on a `submit` dry-run, then GOV unpauses. (Run on a fork or a test selector before mainnet.)
 8. **Withdrawal round-trip [write, fork only]** — `requestWithdrawals` → `finalize` → `claimWithdrawal` succeeds with expected ETH delta on a mainnet fork.
