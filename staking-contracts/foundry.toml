@@ -1,0 +1,37 @@
+[profile.default]
+src = "contracts"
+test = "test/foundry"
+out = "out"
+cache_path = "cache/foundry"
+libs = ["node_modules", "lib"]
+remappings = [
+    "@openzeppelin/=node_modules/@openzeppelin/",
+    "solmate/=node_modules/solmate/",
+]
+# solc-version = "0.8.20"  # Let Foundry auto-detect from pragma
+optimizer = true
+optimizer-runs = 200
+via-ir = true
+
+[profile.default.invariant]
+runs = 256
+depth = 32
+fail_on_revert = false
+
+# >>> fizz fuzz profile
+[profile.fuzz]
+test = "test/fizz"
+via-ir = true
+optimizer = true
+optimizer-runs = 200
+# <<< fizz fuzz profile
+
+[profile.crytic]
+# Compiler settings (via-ir, optimizer, 200 runs) come from [profile.default].
+test = "test/fizz"
+# crytic-compile resolves source names in build-info against files on disk.
+dynamic_test_linking = false
+out = "out-crytic"
+cache_path = "cache-crytic"
+# Both fuzzers install the fee library at this address in their local EVM.
+libraries = ["contracts/v2/modular-staking/lib/StakingRouterFees.sol:StakingRouterFees:0x000000000000000000000000000000000000f001"]

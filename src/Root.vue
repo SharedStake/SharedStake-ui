@@ -41,9 +41,9 @@
       <p
         class="text-xs pt-0.5 border-t border-brand-primary-light font-normal mt-0.5"
       >
-        Get ready for V2!
+        SharedStake V2 beta and legacy vETH2 withdrawals are available in the app.
         <br>
-        Over 90% of veth2 already redeemed! New v2 withdrawawls contracts with better UX coming soon for remaining users! 
+        Over 90% of vETH2 has already been redeemed. Remaining users can withdraw legacy deposits and use the governed old-vETH2 FIFO queue once configured.
         <br>
         version: {{ appVersion }}
       </p>
@@ -116,12 +116,13 @@
         <div class="sidebar-section-header">
           Core Actions
         </div>
-        <div class="link disabled-link flex flex-col items-start">
-          <span>Stake</span>
-          <div class="coming-soon">
-            Coming Soon
-          </div>
-        </div>
+        <router-link
+          class="link"
+          to="/v2"
+          @click.native="showSidebar = false"
+        >
+          Stake
+        </router-link>
         <router-link
           class="link"
           to="/wrap"
@@ -143,12 +144,13 @@
         >
           Rollover
         </router-link>
-        <div class="link disabled-link flex flex-col items-start">
-          <span>Withdraw</span>
-          <div class="coming-soon">
-            Coming Soon
-          </div>
-        </div>
+        <router-link
+          class="link"
+          to="/withdraw"
+          @click.native="showSidebar = false"
+        >
+          Withdraw
+        </router-link>
         <router-link
           class="link"
           to="/withdraw-from-deprecated"
@@ -162,6 +164,34 @@
           @click.native="showSidebar = false"
         >
           Earn
+        </router-link>
+      </div>
+
+      <!-- Validators Section -->
+      <div class="sidebar-section">
+        <div class="sidebar-section-header">
+          Validators
+        </div>
+        <router-link
+          class="link"
+          to="/solo-stake"
+          @click.native="showSidebar = false"
+        >
+          Solo Validator
+        </router-link>
+        <router-link
+          class="link"
+          to="/govern"
+          @click.native="showSidebar = false"
+        >
+          Governance / veSGT
+        </router-link>
+        <router-link
+          class="link"
+          to="/v2"
+          @click.native="showSidebar = false"
+        >
+          V2 Staking (Beta)
         </router-link>
       </div>
 
@@ -179,18 +209,19 @@
         </router-link>
         <router-link
           class="link"
-          to="/docs/architecture"
+          to="/architecture"
           @click.native="showSidebar = false"
         >
           Architecture
         </router-link>
-        <router-link
-          class="link"
-          to="/docs"
-          @click.native="showSidebar = false"
-        >
-          Docs
-        </router-link>
+        <span class="link">
+          <a
+            href="https://docs.sharedstake.finance/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Docs
+          </a>
+        </span>
         <span class="link">
           <a
             href="https://snapshot.page/#/sharedstake.eth"
@@ -230,12 +261,6 @@
           >Twitter
           </a>
         </span>
-        <div class="link disabled-link flex flex-col items-start">
-          <span>Telegram</span>
-          <div class="coming-soon">
-            Coming Soon
-          </div>
-        </div>
         <span class="link">
           <a
             href="mailto:admin@sharedstake.org"
@@ -344,10 +369,14 @@
               >Github
               </a></span>
             <span class="link footerLink">
-              <router-link to="/docs">Documentation</router-link>
-            </span>
+              <a
+                href="https://docs.sharedstake.finance/"
+                target="_blank"
+                rel="noopener noreferrer"
+              >Documentation
+              </a></span>
             <span class="link footerLink">
-              <router-link to="/docs/architecture">Architecture</router-link>
+              <router-link to="/architecture">Architecture</router-link>
             </span>
             <span class="link footerLink">
               <router-link to="/blog">Blog</router-link>
@@ -376,8 +405,12 @@
               <router-link to="/FAQ">FAQ </router-link>
             </span>
             <span class="link footerLink">
-              <router-link to="/docs/security-risks">Risks</router-link>
-            </span>
+              <a
+                href="https://docs.sharedstake.org/risks"
+                target="_blank"
+                rel="noopener noreferrer"
+              >Risks
+              </a></span>
             <span class="link footerLink">
               <router-link to="/privacy">Privacy Policy </router-link>
             </span>
@@ -760,19 +793,6 @@ export default {
 .icebear {
   padding: 0 10px;
 }
-.disabled-link {
-  opacity: 0.5;
-  cursor: not-allowed;
-  pointer-events: none;
-}
-
-.coming-soon {
-  font-size: 10px;
-  color: #999;
-  margin-top: 2px;
-  font-weight: normal;
-}
-
 .sidebar-section {
   margin-bottom: 1.5rem;
   width: 100%;

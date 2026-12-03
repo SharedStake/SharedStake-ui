@@ -51,12 +51,12 @@ if (import.meta.env.DEV) {
         const walletStore = useWalletStore(pinia);
         if (window.ethereum) {
           const provider = new ethers.BrowserProvider(window.ethereum);
+          window.ethersProvider = provider;
           walletStore.setEthersProvider(provider);
-          const chainIdHex =
-            (await provider.send('eth_chainId', [])) ||
-            window.ethereum.chainId ||
-            '0x1';
-          walletStore.setNetwork(String(chainIdHex).toLowerCase());
+
+          const network = await provider.getNetwork();
+          const chainId = window.ethereum.chainId || `0x${network.chainId.toString(16)}`;
+          walletStore.setNetwork(String(chainId).toLowerCase());
         }
         walletStore.setAddressOnboard(ethers.getAddress(e2eAddress));
       } catch (error) {

@@ -1,11 +1,15 @@
 # Solidity Security Audit — SharedStake V2 Modular Staking
 
 **Date:** 2026-05-08
-**Auditor:** Codex GPT-5
+**Auditor:** Internal protocol security review
 **Scope:** `contracts/v2/modular-staking/*.sol` + `contracts/v2/modular-staking/modules/*.sol`
-**Commit:** `721a055` (SharedDeposit submodule)
+**Commit:** `721a055` (pre-migration internal audit baseline; sources now live in `staking-contracts/`)
 
 ---
+
+## Latest PR 379 Validation Note
+
+As of 2026-06-02, modular staking sources are expected to live locally under `staking-contracts/`, with no SharedDeposit or infra submodule gitlinks. Current repeatable gates are documented in `AUDIT_WORKFLOW.md` and mirrored by `.github/workflows/audit.yml`. The historical findings below remain useful context, but landing checks should use the current workflow gates and the latest branch commit under review.
 
 ## Executive Summary
 
@@ -22,7 +26,7 @@ The V2 modular staking contracts are **well-architected with strong security fun
 | Role | StakingCore | StakingRouter | WithdrawalQueueV2 | FeeController | OracleAdapter | QuorumOracleAdapter | ValidatorModule | LSTWrapModule |
 |---|---|---|---|---|---|---|---|---|
 | DEFAULT_ADMIN_ROLE | ✅ deployer→gov | ✅ deployer→gov | ✅ deployer→gov | ✅ deployer→gov | ✅ deployer→gov | ✅ deployer→gov | ✅ deployer→gov | ✅ deployer→gov |
-| GOV | ✅ setFeeController, unpause | ✅ registerModule, setFeeController, setMintCap, setMaxDeltaBps, setMaxTotalPooledEther, setModuleInflowLimit, setPolicyRegistry, setModulePolicy, setDefaultModule, unpauseModule, unpause | ✅ setBunkerMaxRequestsPerFinalize, setBunkerMinRequestAge | ✅ setFee, setRecipients | ✅ setMaxStaleness, setMaxDriftBps, setMaxSlashBps, addSubmitter, removeSubmitter | ✅ setQuorum, setMaxStaleness, setMaxDriftBps, setMaxSlashBps, addSubmitter, removeSubmitter | ✅ unpause | ✅ setPriceOracle, setMaxOracleAge, unpause |
+| GOV | ✅ setFeeController, unpause | ✅ registerModule, setFeeController, setMintCap, setMaxDeltaBps, setMaxTotalPooledEther, setModuleInflowLimit, setPolicyRegistry, setModulePolicy, setDefaultModule, unpauseModule, unpause | ✅ setBunkerMaxRequestsPerFinalize, setBunkerMinRequestAge | ✅ setFee, setRecipients | ✅ setMaxStaleness, addSubmitter, removeSubmitter | ✅ setQuorum, setMaxStaleness, addSubmitter, removeSubmitter | ✅ unpause | ✅ setPriceOracle, setMaxOracleAge, unpause |
 | ORACLE | ✅ reportBeacon | ✅ N/A (reports come from module callbacks) | ✅ updateModeFromOracle | ❌ | ✅ SUBMITTER submits reports | ✅ SUBMITTER votes on reports | ✅ reportBeacon | ❌ |
 | GUARDIAN | ✅ pause | ✅ pause, pauseModule, emergencyPauseAll | ✅ finalize (payable) | ❌ | ❌ | ❌ | ✅ pause | ✅ pause |
 | NODE_OPERATOR | ✅ notifyBeaconDeposit | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ depositToBeaconChain | ❌ |
@@ -39,11 +43,11 @@ The V2 modular staking contracts are **well-architected with strong security fun
 **Impact:** Low — admin turnover could leave stale MINTER privileges.
 **Fix:** Add `revokeRole(MINTER, msg.sender)` in `transferAdmin()` if caller has MINTER.
 
-#### LOW-02: `FeeController.recordDistribution()` has no meaningful access control value
+#### LOW-02 (fixed): `FeeController.recordDistribution()` had no meaningful access control value
 **File:** `FeeController.sol`
-**Finding:** `recordDistribution()` is `onlyRole(GOV)` but only emits an event. It doesn't affect state. GOV can call it but it's purely ceremonial.
-**Impact:** Low — unnecessary function. Could be called by StakingCore/Router directly after minting.
-**Fix:** Remove or make callable by any MINTER-contract.
+**Finding:** `recordDistribution()` was `onlyRole(GOV)` but only emitted an event. It did not affect state.
+**Impact:** Low — unnecessary function.
+**Status:** Fixed — the function has been removed from `FeeController.sol`; fee distribution happens in `StakingCore._distributeFees()` and `StakingRouter._distributeFees()`.
 
 #### LOW-03: `StakingCore` and `StakingRouter` both have `receive()` with no role check
 **File:** `StakingCore.sol`, `StakingRouter.sol`
@@ -98,7 +102,7 @@ The V2 modular staking contracts are **well-architected with strong security fun
 #### LOW-06: `StakingCore.reportBeacon()` has weak maxPlausible check
 **File:** `StakingCore.sol`
 **Finding:** `maxPlausible = newBeaconValidators * 32 ether * 2` allows balances up to 2× expected. For a large validator set (e.g., 1000 validators), this permits `64,000 ETH` of distortion.
-**Impact:** Low — this is a sanity check, not a security bound. The real protection comes from `maxDeltaBps` and `maxSlashBps` in the OracleAdapter.
+**Impact:** Low — this is a sanity check, not a security bound. The real protection comes from `maxDeltaBps` and `maxLossBps` in the StakingRouter.
 **Fix:** Consider making the multiplier configurable or tighter (e.g., 1.5×).
 
 #### LOW-07: `WithdrawalQueueV2.finalize()` sends excess ETH back with `.sendValue()`
@@ -122,9 +126,9 @@ Between `burnShares` and `setTotalPooledEther`, a reentrant call could observe i
 
 #### LOW-09: `StakingRouter._applyBeaconDelta()` clamps pool to 0 on insolvency instead of reverting
 **File:** `StakingRouter.sol`
-**Finding:** If `currentPooled <= loss`, the pool is set to 0 and `PoolInsolvent` is emitted. This means the exchange rate becomes undefined (0 shares / 0 pooled), and the next depositor resets the pool.
-**Impact:** Low — this is a known "socialized loss" design choice.
-**Status:** Documented and accepted by design.
+**Finding:** If `currentPooled <= loss`, the pool is set to 0 and `PoolInsolvent` is emitted. Shares can remain outstanding with zero pooled ETH.
+**Impact:** Low — this is a known "socialized loss" design choice; `ShareMath` now rejects new deposits while shares remain and pooled ETH is zero, preventing a new depositor from re-bootstrapping the pool and donating value to legacy shares.
+**Status:** Documented, fuzzed, and accepted by design.
 
 #### LOW-10: `StakingRouter.wrapFromModule()` and `unwrapToModule()` have asymmetric cap checks
 **File:** `StakingRouter.sol`
@@ -141,8 +145,7 @@ Between `burnShares` and `setTotalPooledEther`, a reentrant call could observe i
 | Check | Implementation | Status |
 |---|---|---|
 | Staleness | `reportAge > maxStalenessSeconds` | ✅ |
-| Drift (gain) | `gainBps = ((newAvg - prevAvg) * 10000) / prevAvg` | ✅ |
-| Slash (loss) | `lossBps = ((lastBeaconBalance - beaconBalance) * 10000) / lastBeaconBalance` | ✅ |
+| Gain / loss per report | capped in StakingRouter (`maxDeltaBps`, `maxLossBps`), not in the adapter | ✅ |
 | Future timestamp | `reportTimestamp > block.timestamp` revert | ✅ FIXED |
 
 #### LOW-11: `OracleAdapter.submitReport()` does not reject future timestamps
@@ -173,17 +176,17 @@ This caps `reportAge` at 0 for future timestamps. So a future timestamp passes w
 
 ### 5.1 Frontend-only artifacts in contracts
 
-#### INFO-01: `FeeController.recordDistribution()` is dead code
+#### INFO-01 (fixed): `FeeController.recordDistribution()` was dead code
 **File:** `FeeController.sol`
-**Finding:** This function only emits an event and is `onlyRole(GOV)`. The actual fee distribution happens in `StakingCore._distributeFees()` and `StakingRouter._distributeFees()`, which mint shares directly. No one calls `recordDistribution()`.
-**Fix:** Remove or repurpose as a callback from MINTER.
+**Finding:** This function only emitted an event and was `onlyRole(GOV)`. The actual fee distribution happens in `StakingCore._distributeFees()` and `StakingRouter._distributeFees()`, which mint shares directly.
+**Status:** Fixed — the function has been removed.
 
 ### 5.2 Unused imports
 
-#### INFO-02: `StToken.sol` imports `IERC20Metadata` but never uses it
+#### INFO-02 (fixed): `StToken.sol` imported `IERC20Metadata` but never used it
 **File:** `StToken.sol`
-**Finding:** `import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";` is unused.
-**Fix:** Remove import.
+**Finding:** `import {IERC20Metadata} from "@openzeppelin/contracts/token/ERC20/extensions/IERC20Metadata.sol";` was unused.
+**Status:** Fixed — the unused import has been removed.
 
 #### INFO-03: `ValidatorModule.sol` imports `IDepositContract` but it's only used in a cast
 **File:** `ValidatorModule.sol`
@@ -262,7 +265,7 @@ If GUARDIAN key is compromised:
 
 ## 8. Slither / Static Analysis Residuals
 
-From the prior security review, 2 medium findings remain:
+Known residual classes from Slither/static analysis:
 
 ### 8.1 `divide-before-multiply` in `FeeController.computeFees()`
 **File:** `FeeController.sol`
@@ -274,6 +277,36 @@ From the prior security review, 2 medium findings remain:
 **File:** `StakingCore.sol`
 **Finding:** Contract holds ETH but has no function to withdraw arbitrary ETH.
 **Impact:** Low — ETH is accounted for in `_bufferedEther` and exits through `WithdrawalQueueV2`.
+**Status:** Accepted by design.
+
+### 8.3 `arbitrary-send-erc20` in `WithdrawalQueue.requestRedeem()`
+**File:** `WithdrawalQueue.sol`
+**Finding:** `requestRedeem(uint256 shares, address owner, address controller)` transfers `WSGETH` from `owner` into the queue.
+**Impact:** Low — this is the ERC-7540-style delegated request flow. The queue escrows shares from `owner`, assigns request control to `controller`, and still requires token allowance from `owner`; callers cannot pull assets without approval.
+**Status:** Accepted by design. Do not copy this pattern into owner-only queues such as old-vEth2 withdrawals unless delegated ownership is explicitly required and separately audited.
+
+### 8.4 `arbitrary-send-eth` in `OldVeth2WithdrawalQueue.recoverEth()`
+**File:** `OldVeth2WithdrawalQueue.sol`
+**Finding:** `recoverEth(address payable to, uint256 amount)` can send ETH to an arbitrary recipient.
+**Impact:** Low — the function is `onlyRole(GOV)`, `nonReentrant`, rejects zero recipients, and computes recoverable ETH as `address(this).balance - lockedEther - totalPendingRefunds`, so finalized claims and pull refunds remain reserved.
+**Status:** Accepted as governance-controlled recovery. Re-check whenever new ETH liabilities are added.
+
+### 8.5 `calls-loop` in `OldVeth2WithdrawalQueue._enqueueRequest()`
+**File:** `OldVeth2WithdrawalQueue.sol`
+**Finding:** Slither flags external `balanceOf()` and `safeTransferFrom()` calls when `requestWithdrawals()` loops over multiple requested amounts.
+**Impact:** Low — request creation is `nonReentrant`, custody is taken before request accounting, and the exact post-transfer balance delta must equal the requested amount.
+**Status:** Accepted by design. Batch requests are an optional convenience path; users can call `requestWithdrawal()` per request.
+
+### 8.6 exact vETH2 custody in `OldVeth2WithdrawalQueue._enqueueRequest()`
+**File:** `OldVeth2WithdrawalQueue.sol`
+**Finding:** The queue depends on the configured legacy vETH2 token transferring the exact requested amount into escrow.
+**Impact:** Low after hardening — the request path now checks `balanceAfter - balanceBefore == amount` and reverts before writing queue accounting if custody is short.
+**Status:** Fixed in PR 380. Re-check if delegated request ownership, arbitrary token support, or fee-on-transfer token support is ever added.
+
+### 8.7 `timestamp` and loop-cost residuals in `OldVeth2WithdrawalQueue`
+**File:** `OldVeth2WithdrawalQueue.sol`
+**Finding:** Slither flags `block.timestamp` in finalization age checks and state writes inside bounded request/finalize/claim loops.
+**Impact:** Low — `minRequestAge` is governance-configured operational delay, not a randomness or price source; `maxRequestsPerFinalize` bounds guardian finalization work, and user batch requests/claims are optional convenience paths.
 **Status:** Accepted by design.
 
 ---
@@ -296,10 +329,5 @@ From the prior security review, 2 medium findings remain:
 
 ### Documentation
 
-9. Add a "Risk Acceptance" section to the operational runbook for the 2 Slither medium findings
+9. Keep the Slither risk-acceptance section synced with each analyzer pass
 10. Document the exact GOV → timelock migration path in deployment scripts
-
----
-
-**Agent:** Codex GPT-5
-**Co-authored-by:** Chimera <chimera_defi@protonmail.com>
