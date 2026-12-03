@@ -145,8 +145,7 @@ Between `burnShares` and `setTotalPooledEther`, a reentrant call could observe i
 | Check | Implementation | Status |
 |---|---|---|
 | Staleness | `reportAge > maxStalenessSeconds` | ✅ |
-| Drift (gain) | `gainBps = ((newAvg - prevAvg) * 10000) / prevAvg` | ✅ |
-| Slash (loss) | `lossBps = ((lastBeaconBalance - beaconBalance) * 10000) / lastBeaconBalance` | ✅ |
+| Gain / loss per report | capped in StakingRouter (`maxDeltaBps`, `maxLossBps`), not in the adapter | ✅ |
 | Future timestamp | `reportTimestamp > block.timestamp` revert | ✅ FIXED |
 
 #### LOW-11: `OracleAdapter.submitReport()` does not reject future timestamps

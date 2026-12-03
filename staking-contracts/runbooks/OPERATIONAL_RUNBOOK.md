@@ -62,8 +62,8 @@ cast call $ORACLE "maxStalenessSeconds()(uint256)"
 cast call $ORACLE "lastReportTimestamp()(uint256)"
 
 # 2. Have the SUBMITTER bot push a fresh report.
-cast send $ORACLE "submitReport(uint256,uint256,uint256)" \
-    $BEACON_VALIDATORS $BEACON_BALANCE $REPORT_TS --from $SUBMITTER
+cast send $ORACLE "submitReport(uint256,uint256,uint256,uint256)" \
+    $BEACON_VALIDATORS $BEACON_BALANCE $CUMULATIVE_RECEIVED $REPORT_TS --from $SUBMITTER
 
 # 3. (Optional, GOV-only) widen the window if recovery requires it.
 cast send $ORACLE "setMaxStaleness(uint256)" $NEW_SECS --from $GOV
@@ -87,8 +87,8 @@ cast call $ROUTER "maxLossBps()(uint256)"
 cast send $ROUTER "setLossOverride(bytes32,uint256,uint256)" $MODULE_ID $MAX_LOSS_WEI $DURATION_SECONDS --from $GUARDIAN
 
 # 2. Resubmit the report.
-cast send $ORACLE "submitReport(uint256,uint256,uint256)" \
-    $BEACON_VALIDATORS $BEACON_BALANCE $REPORT_TS --from $SUBMITTER
+cast send $ORACLE "submitReport(uint256,uint256,uint256,uint256)" \
+    $BEACON_VALIDATORS $BEACON_BALANCE $CUMULATIVE_RECEIVED $REPORT_TS --from $SUBMITTER
 
 # The override is cleared by the accepted loss report; it also expires on its own.
 ```

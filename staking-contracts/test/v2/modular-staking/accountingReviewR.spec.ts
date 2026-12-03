@@ -72,7 +72,7 @@ describe("V3 accounting review findings (R-01..R-04)", function () {
     expect(await st.totalPooledEther()).to.eq(E("2"));
   });
 
-  describe("R-02: cumulative appeared count after exits must not trigger adapter BalanceDriftTooHigh", () => {
+  describe("R-02: a cumulative appeared count after exits is accepted by the adapter", () => {
     async function deployAdapterHarness(useQuorum: boolean) {
       const [gov, , user, oracle, op, sub1, sub2] = await ethers.getSigners();
       const SOLO = h("SOLO_R02");

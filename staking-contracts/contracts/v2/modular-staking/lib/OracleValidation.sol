@@ -11,7 +11,6 @@ pragma solidity 0.8.20;
 library OracleValidation {
     // ── Errors ────────────────────────────────────────────────────────────────
     error StaleReport(uint256 reportAge, uint256 maxAge);
-    error BalanceDriftTooHigh(uint256 actual, uint256 max);
     error FutureReportTimestamp(uint256 reportTimestamp, uint256 currentTimestamp);
     error InvalidBeaconReportTuple(uint256 beaconValidators, uint256 beaconBalance);
     error NonMonotonicReportTimestamp(uint256 reportTimestamp, uint256 lastReportTimestamp);
