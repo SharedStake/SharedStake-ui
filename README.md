@@ -21,7 +21,7 @@ Copy `.env.production.example` to `.env.production` and fill in required values.
 
 ## Hosting
 
-`sharedstake.org` is served by GitHub Pages: `.github/workflows/pages.yml` builds on every push to `main`, then `scripts/pages-spa-routes.mjs` writes an `index.html` for each route (and `404.html`) so history-mode deep links load. The custom domain is set in the repo's Pages settings (`public/CNAME` mirrors it). `app.sharedstake.org` redirects to `sharedstake.org`. `amplify.yml` and `public/_redirects` stay only for an Amplify rollback; Pages ignores them.
+`www.sharedstake.org` (the primary host; the apex redirects to it) is served by GitHub Pages: `.github/workflows/pages.yml` builds on every push to `main`, then `scripts/pages-spa-routes.mjs` writes an `index.html` for each route (and `404.html`) so history-mode deep links load. The custom domain is set in the repo's Pages settings (`public/CNAME` mirrors it). `app.sharedstake.org` redirects to `www.sharedstake.org`. `amplify.yml` and `public/_redirects` stay only for an Amplify rollback; Pages ignores them.
 
 ## Production Status
 
