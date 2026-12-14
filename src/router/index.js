@@ -1,4 +1,4 @@
-import { createRouter, createWebHistory } from "vue-router";
+import { createRouter, createMemoryHistory, createWebHistory } from "vue-router";
 // import { timeout } from "../utils/helpers"
 // import store from "../store/index"
 // const InfoPage = "https://docs.sharedstake.org"
@@ -171,7 +171,7 @@ let routes = [{
 ];
 
 const router = createRouter({
-    history: createWebHistory(),
+    history: import.meta.env.SSR ? createMemoryHistory() : createWebHistory(),
     routes,
     scrollBehavior (to, from, savedPosition) {
         if (savedPosition) {
