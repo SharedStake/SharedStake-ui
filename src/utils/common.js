@@ -4,11 +4,12 @@
  */
 // import axios from "axios"
 import { ethers } from "ethers";
+import { RPC_URL } from "@/stores/init/onboard";
 
 export const getCurrentGasPrices = async () => {
   try {
     // Use ethers.js native gas estimation instead of @web3-onboard/gas
-    const provider = window.ethersProvider || new ethers.JsonRpcProvider(import.meta.env.VITE_RPC_URL);
+    const provider = window.ethersProvider || new ethers.JsonRpcProvider(RPC_URL);
     const feeData = await provider.getFeeData();
     
     if (!feeData.maxFeePerGas || !feeData.maxPriorityFeePerGas) {
