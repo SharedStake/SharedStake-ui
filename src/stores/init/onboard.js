@@ -8,13 +8,11 @@ import Onboard from '@web3-onboard/core'
 // const FORTMATIC_KEY = "Your Fortmatic key here"
 // const PORTIS_KEY = "Your Portis key here"
 // const SQUARELINK_KEY = "Your Squarelink key here"
-// const INFURA_KEY = "623c40ea76b44f068428108587d37f4e";
 // const APP_URL = "https://www.sharedstake.org/";
 // const CONTACT_EMAIL = "chimera_defi@protonmail.com";
-// export const RPC_URL = `https://mainnet.infura.io/v3/${INFURA_KEY}`;
 export const RPC_URL =
   import.meta.env.VITE_RPC_URL ||
-  "https://eth-mainnet.g.alchemy.com/v2/Wck5Sff8d5x1yOLZtQq_qE2X--_ETOMd";
+  "https://ethereum.publicnode.com";
 
 const normalizeChainId = (chainIdValue, fallback = "0x1") => {
   if (!chainIdValue) return fallback;
