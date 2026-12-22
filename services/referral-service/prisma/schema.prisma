@@ -33,6 +33,7 @@ model OnchainReferralEvent {
   txHash          String
   logIndex        Int
   blockNumber     BigInt
+  blockHash       String?
   referrerAddress String
   refereeAddress  String
   ethAmount       String
@@ -46,5 +47,6 @@ model OnchainReferralEvent {
 model SyncCursor {
   id                 String   @id
   lastProcessedBlock BigInt
+  lastProcessedHash  String?
   updatedAt          DateTime @updatedAt
 }

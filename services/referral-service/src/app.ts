@@ -53,8 +53,8 @@ export function createApp() {
   const app = express();
   app.disable("x-powered-by");
   app.use(helmet());
-  app.use(express.json({ limit: "100kb" }));
   app.use(globalLimiter);
+  app.use(express.json({ limit: "100kb" }));
 
   // Simple health check (for backwards compatibility)
   app.get("/health", async (_req: Request, res: Response) => {
