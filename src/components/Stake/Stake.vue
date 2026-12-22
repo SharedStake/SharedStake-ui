@@ -209,6 +209,12 @@ import Chooser from "../Common/Chooser.vue";
 import DappTxBtn from "../Common/DappTxBtn.vue";
 import { toChecksumAddress } from "../../utils/common";
 import { getCurrentGasPrices } from "@/utils/common.js";
+import {
+  adminFeeCapWei,
+  computeMaxDepositWei,
+  computeMaxWithdrawWei,
+  gasReserveWei,
+} from "@/utils/stakeMax.js";
 const enableStaking = true;
 
 export default {
@@ -381,43 +387,31 @@ export default {
     },
     async onMAX() {
       if (this.isDeposit) {
-        let gas = this.chosenGas;
-        let BNamount = this.EthBal.minus(
-          BN(
-            // sum both fees together for EIP-1559
-            (gas.maxPriorityFeePerGas + gas.maxFeePerGas) * 200000 * 1000000000
-          )
-        );
         let remaining = await validator().remainingSpaceInEpoch();
         this.remaining = BN(remaining);
         if (this.remaining.eq(0)) {
           this.amountCheck();
           return;
         }
-        if (this.remaining.gte(BNamount) || !this.isDeposit) {
-          this.BNamount = BN(BNamount);
-        } else {
-          this.BNamount = BN(this.remaining);
-        }
+        this.BNamount = computeMaxDepositWei({
+          ethBalance: this.EthBal,
+          gas: this.chosenGas,
+          remaining: this.remaining,
+        });
         this.Damount = this.BNamount.dividedBy(1e18);
       } else {
-        let remainingByFee = await validator().adminFeeTotal();
-        if (remainingByFee > 10)
-          this.remainingByFee = BN(remainingByFee).multipliedBy(320);
-        else {
-          this.remainingByFee = BN(0);
-        }
-        this.BNamount = this.vEth2Bal;
-        if (this.BNamount.gt(this.remainingByFee)) {
-          this.BNamount = this.remainingByFee;
-        }
-        if (this.BNamount.gt(this.contractBal)) {
-          this.BNamount = this.contractBal;
-        }
+        let adminFeeTotal = await validator().adminFeeTotal();
+        this.remainingByFee = adminFeeCapWei(adminFeeTotal);
+        const walletBalance = this.get_wsgETH
+          ? this.userWSGETHBal
+          : this.vEth2Bal;
+        this.BNamount = computeMaxWithdrawWei({
+          tokenBalance: this.vEth2Bal,
+          adminFeeTotal,
+          contractBalance: this.contractBal,
+          walletBalance,
+        });
         this.Damount = this.BNamount.dividedBy(1e18);
-        if (this.BNamount.multipliedBy(100).lt(BN(this.balance).multipliedBy(100))) {
-          this.Damount = BN(this.balance);
-        }
       }
     },
     toggleMode() {
@@ -572,16 +566,7 @@ export default {
         return;
       }
       this.validInput = this.isDeposit
-        ? this.EthBal.minus(
-            // Accounting for EIP-1559 gas and priority fees
-            BN(
-              // Adjusted for EIP-1559
-              (this.chosenGas.maxPriorityFeePerGas +
-                this.chosenGas.maxFeePerGas) *
-                200000 *
-                1000000000
-            )
-          ).gte(this.BNamount)
+        ? this.EthBal.minus(gasReserveWei(this.chosenGas)).gte(this.BNamount)
         : this.get_wsgETH
         ? BN(this.userWSGETHBal).gte(this.BNamount)
         : this.vEth2Bal.gte(this.BNamount);
