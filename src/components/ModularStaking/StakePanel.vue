@@ -1,6 +1,5 @@
 <template>
   <div class="flex flex-col gap-4">
-    <!-- Protocol Stats Banner -->
     <div class="grid grid-cols-2 gap-3 text-sm">
       <div class="rounded-lg bg-muted p-3">
         <div class="text-muted-foreground">
@@ -20,7 +19,6 @@
       </div>
     </div>
 
-    <!-- Input -->
     <div class="rounded-xl border border-border bg-card p-4">
       <div class="mb-1 flex items-center justify-between text-sm text-muted-foreground">
         <span>You stake</span>
@@ -45,12 +43,10 @@
       </div>
     </div>
 
-    <!-- Arrow -->
     <div class="flex justify-center text-muted-foreground">
       ↓
     </div>
 
-    <!-- Output -->
     <div class="rounded-xl border border-border bg-card p-4">
       <div class="mb-1 text-sm text-muted-foreground">
         You receive (estimated)
@@ -61,7 +57,6 @@
       </div>
     </div>
 
-    <!-- Deploy notice when contracts not yet live -->
     <div
       v-if="!store.contractsDeployed"
       class="rounded-lg border border-yellow-500/30 bg-yellow-500/10 p-3 text-sm text-yellow-700 dark:text-yellow-400"
@@ -69,7 +64,6 @@
       Contracts not yet deployed on this network. Connect to localhost or a supported testnet.
     </div>
 
-    <!-- Error -->
     <div
       v-if="store.error"
       class="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-400"
@@ -77,7 +71,6 @@
       {{ store.error }}
     </div>
 
-    <!-- Referral -->
     <div class="rounded-lg border border-purple-500/30 bg-purple-500/10 p-3 text-sm text-purple-700 dark:text-purple-400">
       <div class="flex items-start justify-between gap-2">
         <div class="space-y-1">
@@ -160,7 +153,6 @@
       </div>
     </div>
 
-    <!-- Success -->
     <div
       v-if="txHash"
       class="rounded-lg border border-green-500/30 bg-green-500/10 p-3 text-sm text-green-700 dark:text-green-400"
@@ -174,7 +166,6 @@
       {{ txError }}
     </div>
 
-    <!-- Submit button -->
     <button
       class="w-full rounded-xl py-3.5 text-base font-semibold transition-all"
       :class="canSubmit
@@ -186,7 +177,7 @@
       <span v-if="store.loading">Staking...</span>
       <span v-else-if="!walletStore.isAuth">Connect Wallet</span>
       <span v-else-if="!store.contractsDeployed">Not Deployed</span>
-      <span v-else-if="!inputAmount || parseFloat(inputAmount) <= 0">Enter Amount</span>
+      <span v-else-if="!isValidEthAmount(inputAmount)">Enter Amount</span>
       <span v-else>Stake ETH</span>
     </button>
   </div>
@@ -196,6 +187,7 @@
 import { useModularStakingStore } from '@/stores/modularStaking'
 import { useWalletStore } from '@/stores/wallet'
 import { isValidReferralCode, normalizeReferralCode } from '@/utils/referral'
+import { isValidEthAmount, maxEthInput, STAKE_GAS_RESERVE_WEI } from '@/utils/modularStaking'
 import { ethers } from 'ethers'
 
 const REFERRAL_ADDRESS_KEY = 'sharedstake_referral'
@@ -210,6 +202,7 @@ export default {
     return {
       store: useModularStakingStore(),
       walletStore: useWalletStore(),
+      isValidEthAmount,
     }
   },
 
@@ -242,13 +235,7 @@ export default {
       return isNaN(value) ? '0.000000' : value.toFixed(6)
     },
     canSubmit() {
-      return (
-        this.walletStore.isAuth &&
-        this.store.contractsDeployed &&
-        this.inputAmount &&
-        parseFloat(this.inputAmount) > 0 &&
-        !this.store.loading
-      )
+      return this.walletStore.isAuth && this.store.contractsDeployed && isValidEthAmount(this.inputAmount) && !this.store.loading
     },
     activeResolvedAddress() {
       if (this.referralSource !== 'code') return null
@@ -282,14 +269,8 @@ export default {
 
   methods: {
     setMax() {
-      const bal = this.store.ethBalance
-      if (!bal || bal === '0') return
-      // Leave 0.01 ETH for gas.
-      try {
-        const balEth = parseFloat(ethers.formatEther(bal))
-        this.inputAmount = Math.max(0, balEth - 0.01).toFixed(6)
-        this.computeOutput()
-      } catch { /* ignore parse errors */ }
+      this.inputAmount = maxEthInput(this.store.ethBalance, STAKE_GAS_RESERVE_WEI)
+      if (this.inputAmount) this.computeOutput()
     },
 
     computeOutput() {

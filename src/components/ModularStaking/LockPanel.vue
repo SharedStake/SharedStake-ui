@@ -4,7 +4,6 @@
       veSGT Governance Lock
     </div>
 
-    <!-- Stats -->
     <div class="grid grid-cols-2 gap-3 text-sm">
       <div class="rounded-lg bg-muted p-3">
         <div class="text-muted-foreground">
@@ -24,7 +23,6 @@
       </div>
     </div>
 
-    <!-- Lock info -->
     <div
       v-if="store.lockedAmount !== '0'"
       class="rounded-lg border border-border bg-card p-4"
@@ -60,7 +58,6 @@
       </button>
     </div>
 
-    <!-- Create lock -->
     <div
       v-else
       class="rounded-lg border border-border bg-card p-4"
@@ -107,7 +104,6 @@
       </button>
     </div>
 
-    <!-- Error -->
     <div
       v-if="store.error || txError"
       class="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-700 dark:text-red-400"
@@ -115,7 +111,6 @@
       {{ store.error || txError }}
     </div>
 
-    <!-- Info -->
     <div class="rounded-lg bg-muted p-3 text-xs text-muted-foreground">
       <p>veSGT is vote-escrowed SGT used for governance voting.</p>
       <p class="mt-1">
@@ -128,6 +123,7 @@
 <script>
 import { useGovernanceStore } from '@/stores/governance'
 import { useWalletStore } from '@/stores/wallet'
+import { isValidEthAmount, parseLockDays } from '@/utils/modularStaking'
 
 export default {
   name: 'LockPanel',
@@ -149,14 +145,10 @@ export default {
 
   computed: {
     canLock() {
-      return (
-        this.walletStore.isAuth &&
-        this.store.contractsDeployed &&
-        this.lockAmount &&
-        parseFloat(this.lockAmount) > 0 &&
-        this.lockDays &&
-        parseInt(this.lockDays) >= 7
-      )
+      const minWei = BigInt(this.store.minLockedAmount || '0')
+      return this.walletStore.isAuth && this.store.contractsDeployed &&
+        isValidEthAmount(this.lockAmount, minWei > 1n ? minWei : 1n) &&
+        parseLockDays(this.lockDays) !== null && !this.store.loading
     },
     lockExpiryDate() {
       try {
@@ -169,10 +161,11 @@ export default {
 
   methods: {
     async handleLock() {
-      if (!this.canLock) return
+      const days = parseLockDays(this.lockDays)
+      if (!this.canLock || days === null) return
       this.txError = null
       try {
-        await this.store.lockSGT(this.lockAmount, parseInt(this.lockDays))
+        await this.store.lockSGT(this.lockAmount, days)
         this.lockAmount = ''
       } catch (e) {
         console.error('Lock error:', e)
@@ -180,6 +173,7 @@ export default {
       }
     },
     async handleWithdraw() {
+      if (this.store.loading) return
       this.txError = null
       try {
         await this.store.withdrawVeSGT()
@@ -189,6 +183,7 @@ export default {
       }
     },
     async handleEmergencyWithdraw() {
+      if (this.store.loading) return
       this.txError = null
       try {
         await this.store.emergencyWithdrawVeSGT()

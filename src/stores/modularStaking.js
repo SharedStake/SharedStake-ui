@@ -9,6 +9,7 @@ import { defineStore } from 'pinia'
 import { ethers } from 'ethers'
 import { useWalletStore } from './wallet'
 import { normalizeChainId } from '@/utils/common'
+import { normalizeAmountInput } from '@/utils/modularStaking'
 
 import stTokenABI from '@/contracts/abis/stToken.json'
 import wstTokenABI from '@/contracts/abis/wstToken.json'
@@ -22,8 +23,9 @@ import goerliAddresses from '@/contracts/addresses/goerli.json'
 import sepoliaAddresses from '@/contracts/addresses/sepolia.json'
 import localAddresses from '@/contracts/addresses/local.json'
 
-// Placeholder zero address used when contracts are not deployed on the connected chain.
 const ZERO_ADDR = '0x0000000000000000000000000000000000000000'
+
+let initRequestId = 0
 
 const ADDRESS_BOOK_BY_CHAIN = {
   '0x1': mainnetAddresses,
@@ -48,54 +50,38 @@ function getAddresses(chainId) {
   }
 }
 
-function normalizeAmountInput(value) {
-  if (typeof value === 'string') return value.trim()
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value)) throw new Error('Invalid numeric amount')
-    return value.toString()
-  }
-  if (typeof value === 'bigint') return value.toString()
-  return String(value ?? '').trim()
-}
-
 export const useModularStakingStore = defineStore('modularStaking', {
   state: () => ({
-    // Network / connection
     chainId: null,
+    activeAddress: null,
     connected: false,
     loading: false,
     error: null,
 
-    // Protocol stats
     totalPooledEther: '0',
     totalShares: '0',
     exchangeRate: '1.0',   // stTokens per 1 ETH
 
-    // User balances
     ethBalance: '0',
     stTokenBalance: '0',
     stTokenShares: '0',
     wstTokenBalance: '0',
     wstExchangeRate: '1.0', // stTokens per 1 wstToken
 
-    // Withdrawal queue
     userRequests: [],        // [{id, owner, stShares, ethAmount, requestedAt, finalized, claimed}]
     nextRequestId: '1',
     lastFinalizedRequestId: '0',
 
-    // Withdrawal mode (TURBO=0, BUNKER=1) and bunker-mode parameters
     withdrawalMode: 0,        // 0 = TURBO, 1 = BUNKER
     bunkerMinRequestAge: 0,   // seconds
     bunkerMaxPerFinalize: 0,  // max requests per finalize call in BUNKER mode
 
-    // Module registry / inflow cap (StakingRouter)
     defaultModuleId: null,
     defaultModuleInfo: null,    // { addr, mintCapEth, active, paused, moduleType }
     moduleInflowUsed: '0',      // ETH used in current window (wei)
     moduleInflowLimit: '0',     // ETH limit per window (wei) — 0 = unlimited
     moduleInflowWindowReset: 0, // unix timestamp when window resets
 
-    // FeeController config (read-only, display only)
     feeConfig: {
       treasury: 0,
       operator: 0,
@@ -103,10 +89,8 @@ export const useModularStakingStore = defineStore('modularStaking', {
       debtPool: 0,
     },
 
-    // DebtPool info (gated, display only)
     debtPoolInfo: null, // null = not deployed, object = { distributionId, totalAccumulated, totalClaimed }
 
-    // Contract deployment status
     contractsDeployed: false,
   }),
 
@@ -137,8 +121,6 @@ export const useModularStakingStore = defineStore('modularStaking', {
     isBunkerMode: (state) => state.withdrawalMode !== 0,
     withdrawalModeLabel: (state) => state.withdrawalMode === 0 ? 'TURBO' : 'BUNKER',
 
-    /// Inflow-cap utilisation as an integer percentage (0..>=100).
-    /// Returns null when the limit is unset (0 = unlimited).
     moduleCapPercent: (state) => {
       try {
         const limit = BigInt(state.moduleInflowLimit || '0')
@@ -152,7 +134,6 @@ export const useModularStakingStore = defineStore('modularStaking', {
   },
 
   actions: {
-    // ── Internal helpers ──────────────────────────────────────────────────────
 
     _getContracts() {
       const walletStore = useWalletStore()
@@ -172,7 +153,6 @@ export const useModularStakingStore = defineStore('modularStaking', {
       const addresses = getAddresses(chainId)
       if (!addresses) return null
 
-      // Check that contracts are actually deployed (non-zero address).
       const allDeployed = Object.values(addresses).every(a => a !== ZERO_ADDR)
       this.contractsDeployed = allDeployed
       if (!allDeployed) return null
@@ -191,6 +171,7 @@ export const useModularStakingStore = defineStore('modularStaking', {
     },
 
     async _withTx(fn) {
+      if (this.loading) throw new Error('Transaction already in progress')
       this.loading = true
       this.error = null
       try {
@@ -206,14 +187,20 @@ export const useModularStakingStore = defineStore('modularStaking', {
       }
     },
 
-    // ── Data fetching ──────────────────────────────────────────────────────────
 
     async init(chainId, userAddress) {
-      this.chainId = chainId
-      this.connected = !!userAddress
+      const account = userAddress ? String(userAddress).toLowerCase() : null
+      const wasLoading = this.loading
+      if (String(this.chainId) !== String(chainId) || this.activeAddress !== account) this.$reset()
+      Object.assign(this, { chainId, activeAddress: account, connected: !!userAddress, loading: wasLoading })
+      const requestId = ++initRequestId
+      const isStale = () => requestId !== initRequestId
 
       const ctx = this._getContracts()
-      if (!ctx) return
+      if (!ctx) {
+        Object.assign(this, { contractsDeployed: false, userRequests: [] })
+        return
+      }
 
       const { addresses, make } = ctx
 
@@ -225,72 +212,82 @@ export const useModularStakingStore = defineStore('modularStaking', {
         const provider = walletStore.ethersProvider
 
         if (stToken) {
-          this.totalPooledEther = (await stToken.totalPooledEther()).toString()
-          this.totalShares = (await stToken.getTotalShares()).toString()
-
-          if (userAddress) {
-            this.stTokenBalance = (await stToken.balanceOf(userAddress)).toString()
-            this.stTokenShares = (await stToken.sharesOf(userAddress)).toString()
-          }
+          const [totalPooledEther, totalShares, balance, shares] = await Promise.all([
+            stToken.totalPooledEther(), stToken.getTotalShares(),
+            ...(userAddress ? [stToken.balanceOf(userAddress), stToken.sharesOf(userAddress)] : []),
+          ])
+          if (isStale()) return
+          this.totalPooledEther = totalPooledEther.toString()
+          this.totalShares = totalShares.toString()
+          if (userAddress) Object.assign(this, { stTokenBalance: balance.toString(), stTokenShares: shares.toString() })
         }
 
         if (wstToken) {
-          this.wstExchangeRate = ethers.formatEther(await wstToken.stTokensPerToken())
-          if (userAddress) {
-            this.wstTokenBalance = (await wstToken.balanceOf(userAddress)).toString()
-          }
+          const [rate, balance] = await Promise.all([
+            wstToken.stTokensPerToken(), ...(userAddress ? [wstToken.balanceOf(userAddress)] : []),
+          ])
+          if (isStale()) return
+          this.wstExchangeRate = ethers.formatEther(rate)
+          if (userAddress) this.wstTokenBalance = balance.toString()
         }
 
         if (provider && userAddress) {
-          this.ethBalance = (await provider.getBalance(userAddress)).toString()
+          const ethBalance = await provider.getBalance(userAddress)
+          if (isStale()) return
+          this.ethBalance = ethBalance.toString()
         }
 
         if (queue) {
-          this.nextRequestId = (await queue.nextRequestId()).toString()
-          this.lastFinalizedRequestId = (await queue.lastFinalizedRequestId()).toString()
+          const [nextRequestId, lastFinalizedRequestId] = await Promise.all([
+            queue.nextRequestId(), queue.lastFinalizedRequestId(),
+          ])
+          if (isStale()) return
+          this.nextRequestId = nextRequestId.toString()
+          this.lastFinalizedRequestId = lastFinalizedRequestId.toString()
 
-          // Read withdrawal-mode metadata. Wrapped in try/catch so older
-          // deployments without these getters don't break the entire init flow.
           try {
             if (typeof queue.withdrawalMode === 'function') {
               const mode = await queue.withdrawalMode()
+              if (isStale()) return
               this.withdrawalMode = Number(mode)
             }
             if (typeof queue.bunkerMinRequestAge === 'function') {
               const minAge = await queue.bunkerMinRequestAge()
+              if (isStale()) return
               this.bunkerMinRequestAge = Number(minAge)
             }
             if (typeof queue.bunkerMaxRequestsPerFinalize === 'function') {
               const maxPer = await queue.bunkerMaxRequestsPerFinalize()
+              if (isStale()) return
               this.bunkerMaxPerFinalize = Number(maxPer)
             }
           } catch (modeErr) {
-            // Non-fatal: surface in console only. Defaults remain (TURBO).
             console.warn('ModularStakingStore: failed to read withdrawal-mode metadata', modeErr)
           }
 
           if (userAddress) {
-            await this.fetchUserRequests(userAddress)
+            await this.fetchUserRequests(userAddress, requestId)
+            if (isStale()) return
           }
         }
 
-        // Compute exchange rate: 1 ETH = how many stTokens
         if (BigInt(this.totalShares) > 0n) {
           const rate = (BigInt(this.totalPooledEther) * BigInt(1e18)) / BigInt(this.totalShares)
           this.exchangeRate = ethers.formatEther(rate)
         }
 
-        // Read StakingRouter module metadata (non-fatal if missing).
         try {
           const routerAddr = addresses.stakingRouter
           if (routerAddr && routerAddr !== ZERO_ADDR) {
             const router = make(stakingRouterABI, routerAddr)
             if (router) {
               const modId = await router.defaultModuleId()
+              if (isStale()) return
               this.defaultModuleId = modId
 
               if (modId && modId !== '0x0000000000000000000000000000000000000000000000000000000000000000') {
                 const mod = await router.modules(modId)
+                if (isStale()) return
                 this.defaultModuleInfo = {
                   addr: mod.addr,
                   moduleType: mod.moduleType,
@@ -300,12 +297,13 @@ export const useModularStakingStore = defineStore('modularStaking', {
                 }
 
                 const winState = await router.moduleInflowWindowState(modId)
+                if (isStale()) return
                 this.moduleInflowUsed = winState.inflowEth.toString()
 
                 const limitCfg = await router.moduleInflowLimitConfig(modId)
+                if (isStale()) return
                 this.moduleInflowLimit = limitCfg.maxInflowEthPerWindow.toString()
 
-                // Compute window reset timestamp.
                 const now = Math.floor(Date.now() / 1000)
                 const windowStart = Number(winState.windowStart)
                 const windowSeconds = Number(limitCfg.windowSeconds)
@@ -323,13 +321,13 @@ export const useModularStakingStore = defineStore('modularStaking', {
           console.warn('ModularStakingStore: failed to read StakingRouter metadata', routerErr)
         }
 
-        // Read FeeController config (read-only, display only)
         try {
           const feeControllerAddr = addresses.feeController
           if (feeControllerAddr && feeControllerAddr !== ZERO_ADDR) {
             const feeController = make(feeControllerABI, feeControllerAddr)
             if (feeController && typeof feeController.getFeeConfig === 'function') {
               const config = await feeController.getFeeConfig()
+              if (isStale()) return
               this.feeConfig = {
                 treasury: Number(config.treasurySplitBps),
                 operator: Number(config.operatorSplitBps),
@@ -342,13 +340,13 @@ export const useModularStakingStore = defineStore('modularStaking', {
           console.warn('ModularStakingStore: failed to read FeeController config', feeErr)
         }
 
-        // Read DebtPool info (gated, display only)
         try {
           const debtPoolAddr = addresses.debtPool
           if (debtPoolAddr && debtPoolAddr !== ZERO_ADDR) {
             const debtPool = make(debtPoolABI, debtPoolAddr)
             if (debtPool && typeof debtPool.getStats === 'function') {
               const stats = await debtPool.getStats()
+              if (isStale()) return
               this.debtPoolInfo = {
                 distributionId: stats._currentDistributionId.toString(),
                 totalAccumulated: stats._totalAccumulated.toString(),
@@ -365,7 +363,7 @@ export const useModularStakingStore = defineStore('modularStaking', {
       }
     },
 
-    async fetchUserRequests(userAddress) {
+    async fetchUserRequests(userAddress, requestId = initRequestId) {
       const ctx = this._getContracts()
       if (!ctx) return
 
@@ -385,7 +383,6 @@ export const useModularStakingStore = defineStore('modularStaking', {
               owner: req.owner,
               stShares: req.stShares.toString(),
               ethAmount: req.ethAmount.toString(),
-              // requestedAt may be undefined on older ABI deployments; coerce safely.
               requestedAt: req.requestedAt != null ? req.requestedAt.toString() : null,
               finalized: req.finalized,
               claimed: req.claimed,
@@ -393,10 +390,10 @@ export const useModularStakingStore = defineStore('modularStaking', {
           }
         } catch { /* ignore missing/reverted requests */ }
       }
+      if (requestId !== initRequestId) return
       this.userRequests = requests
     },
 
-    // ── Transactions ──────────────────────────────────────────────────────────
 
     async stake(ethAmountStr, opts = {}) {
       return this._withTx(async () => {
@@ -405,8 +402,6 @@ export const useModularStakingStore = defineStore('modularStaking', {
 
         const { addresses, makeSigned } = ctx
 
-        // Prefer StakingRouter (modular V2 path) when available,
-        // falling back to StakingCore for legacy / non-modular deployments.
         let contract = null
         let contractName = 'StakingRouter'
         if (addresses.stakingRouter && addresses.stakingRouter !== ZERO_ADDR) {
@@ -477,7 +472,6 @@ export const useModularStakingStore = defineStore('modularStaking', {
 
         const amount = ethers.parseEther(normalizeAmountInput(stAmountStr))
 
-        // Approve wstToken to spend stToken only if allowance is insufficient.
         const allowance = await stToken.allowance(await stToken.runner.getAddress(), addresses.wstToken)
         if (allowance < amount) {
           const approveTx = await stToken.approve(addresses.wstToken, amount)

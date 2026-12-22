@@ -1,6 +1,5 @@
 <template>
   <div class="flex flex-col gap-4">
-    <!-- Mode toggle -->
     <div class="flex rounded-xl border border-border overflow-hidden">
       <button
         v-for="(tab, i) in ['Wrap', 'Unwrap']"
@@ -13,13 +12,11 @@
       </button>
     </div>
 
-    <!-- Exchange rate -->
     <div class="rounded-lg bg-muted p-3 text-sm flex justify-between">
       <span class="text-muted-foreground">1 wstETH =</span>
       <span class="font-medium">{{ wstRateDisplay }} stETH</span>
     </div>
 
-    <!-- Input -->
     <div class="rounded-xl border border-border bg-card p-4">
       <div class="mb-1 flex items-center justify-between text-sm text-muted-foreground">
         <span>{{ mode === 0 ? 'You give (stETH)' : 'You give (wstETH)' }}</span>
@@ -49,7 +46,6 @@
       ↓
     </div>
 
-    <!-- Output -->
     <div class="rounded-xl border border-border bg-card p-4">
       <div class="mb-1 text-sm text-muted-foreground">
         You receive (estimated)
@@ -85,7 +81,7 @@
     >
       <span v-if="store.loading">{{ mode === 0 ? 'Wrapping...' : 'Unwrapping...' }}</span>
       <span v-else-if="!walletStore.isAuth">Connect Wallet</span>
-      <span v-else-if="!inputAmount || parseFloat(inputAmount) <= 0">Enter Amount</span>
+      <span v-else-if="!isValidEthAmount(inputAmount)">Enter Amount</span>
       <span v-else>{{ mode === 0 ? 'Wrap stETH' : 'Unwrap wstETH' }}</span>
     </button>
   </div>
@@ -94,7 +90,7 @@
 <script>
 import { useModularStakingStore } from '@/stores/modularStaking'
 import { useWalletStore } from '@/stores/wallet'
-import { ethers } from 'ethers'
+import { isValidEthAmount, maxEthInput } from '@/utils/modularStaking'
 
 export default {
   name: 'WrapPanel',
@@ -103,6 +99,7 @@ export default {
     return {
       store: useModularStakingStore(),
       walletStore: useWalletStore(),
+      isValidEthAmount,
     }
   },
 
@@ -125,32 +122,20 @@ export default {
         const amount = parseFloat(this.inputAmount)
         const rate = parseFloat(this.store.wstExchangeRate) || 1
         if (this.mode === 0) {
-          // wrap: stToken → wstToken; wstAmount ≈ stAmount / rate
           return (amount / rate).toFixed(6)
         } else {
-          // unwrap: wstToken → stToken; stAmount ≈ wstAmount × rate
           return (amount * rate).toFixed(6)
         }
       } catch { return '0.0' }
     },
     canSubmit() {
-      return (
-        this.walletStore.isAuth &&
-        this.store.contractsDeployed &&
-        this.inputAmount &&
-        parseFloat(this.inputAmount) > 0 &&
-        !this.store.loading
-      )
+      return this.walletStore.isAuth && this.store.contractsDeployed && isValidEthAmount(this.inputAmount) && !this.store.loading
     },
   },
 
   methods: {
     setMax() {
-      if (this.mode === 0) {
-        try { this.inputAmount = ethers.formatEther(this.store.stTokenBalance) } catch { /* ignore */ }
-      } else {
-        try { this.inputAmount = ethers.formatEther(this.store.wstTokenBalance) } catch { /* ignore */ }
-      }
+      this.inputAmount = maxEthInput(this.mode === 0 ? this.store.stTokenBalance : this.store.wstTokenBalance)
     },
 
     async handleAction() {

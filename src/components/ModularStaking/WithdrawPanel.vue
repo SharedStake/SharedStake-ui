@@ -1,6 +1,5 @@
 <template>
   <div class="flex flex-col gap-4">
-    <!-- Tab: Request vs Claims -->
     <div class="flex rounded-xl border border-border overflow-hidden">
       <button
         v-for="(tab, i) in ['Request', 'My Requests']"
@@ -19,7 +18,6 @@
       </button>
     </div>
 
-    <!-- Withdrawal mode banner -->
     <div
       v-if="store.connected"
       class="flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium"
@@ -37,7 +35,6 @@
       </span>
     </div>
 
-    <!-- Request tab -->
     <div
       v-if="activeTab === 0"
       class="flex flex-col gap-4"
@@ -46,7 +43,6 @@
         Burn stETH and join the withdrawal queue. Your ETH will be claimable after the guardian finalizes the batch.
       </div>
 
-      <!-- Input -->
       <div class="rounded-xl border border-border bg-card p-4">
         <div class="mb-1 flex items-center justify-between text-sm text-muted-foreground">
           <span>stETH to withdraw</span>
@@ -105,12 +101,11 @@
       >
         <span v-if="store.loading">Requesting...</span>
         <span v-else-if="!walletStore.isAuth">Connect Wallet</span>
-        <span v-else-if="!withdrawAmount || parseFloat(withdrawAmount) < 0.01">Min 0.01 stETH</span>
+        <span v-else-if="!isValidEthAmount(withdrawAmount)">Min 0.01 stETH</span>
         <span v-else>Request Withdrawal</span>
       </button>
     </div>
 
-    <!-- My Requests tab -->
     <div
       v-if="activeTab === 1"
       class="flex flex-col gap-3"
@@ -186,7 +181,6 @@
         </button>
       </div>
 
-      <!-- Queue info -->
       <div class="rounded-lg bg-muted p-3 text-xs text-muted-foreground">
         Next ID: {{ store.nextRequestId }} · Last finalized: {{ store.lastFinalizedRequestId }}
       </div>
@@ -197,6 +191,7 @@
 <script>
 import { useModularStakingStore } from '@/stores/modularStaking'
 import { useWalletStore } from '@/stores/wallet'
+import { isValidEthAmount, maxEthInput, MIN_WITHDRAW_WEI } from '@/utils/modularStaking'
 import { ethers } from 'ethers'
 
 export default {
@@ -206,6 +201,7 @@ export default {
     return {
       store: useModularStakingStore(),
       walletStore: useWalletStore(),
+      isValidEthAmount,
     }
   },
 
@@ -223,13 +219,7 @@ export default {
 
   computed: {
     canRequest() {
-      return (
-        this.walletStore.isAuth &&
-        this.store.contractsDeployed &&
-        this.withdrawAmount &&
-        parseFloat(this.withdrawAmount) >= 0.01 &&
-        !this.store.loading
-      )
+      return this.walletStore.isAuth && this.store.contractsDeployed && isValidEthAmount(this.withdrawAmount, MIN_WITHDRAW_WEI) && !this.store.loading
     },
   },
 
@@ -251,9 +241,7 @@ export default {
       return ageSeconds >= this.store.bunkerMinRequestAge
     },
 
-    setMax() {
-      try { this.withdrawAmount = ethers.formatEther(this.store.stTokenBalance) } catch { /* ignore */ }
-    },
+    setMax() { this.withdrawAmount = maxEthInput(this.store.stTokenBalance) },
 
     async handleRequest() {
       if (!this.canRequest) return
@@ -271,6 +259,7 @@ export default {
     },
 
     async handleClaim(requestId) {
+      if (this.store.loading || this.claimingId !== null) return
       this.claimTxHash = null
       this.claimError = null
       this.claimingId = requestId
