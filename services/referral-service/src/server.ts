@@ -2,6 +2,7 @@ import dotenv from "dotenv";
 import { createApp } from "./app.js";
 import { env } from "./env.js";
 import { prisma } from "./db.js";
+import { shutdownGracefully } from "./lib/lifecycle.js";
 
 dotenv.config();
 
@@ -12,10 +13,12 @@ const server = app.listen(env.PORT, env.HOST, () => {
 
 async function shutdown(signal: string) {
   console.log(`[referral-service] received ${signal}, shutting down`);
-  server.close(async () => {
-    await prisma.$disconnect();
-    process.exit(0);
-  });
+  await shutdownGracefully(
+    callback => server.close(callback),
+    () => prisma.$disconnect(),
+    code => process.exit(code),
+    (message, error) => console.error(`[referral-service] ${message}`, error)
+  );
 }
 
 process.on("SIGINT", () => {

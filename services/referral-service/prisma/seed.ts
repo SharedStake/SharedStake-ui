@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { PrismaClient, CodeStatus } from "@prisma/client";
+import { runWithCleanup } from "../src/lib/lifecycle.js";
 
 const prisma = new PrismaClient();
 
@@ -35,11 +36,11 @@ async function main() {
   console.log("Seed complete.");
 }
 
-main()
-  .catch(error => {
+void runWithCleanup(
+  main,
+  () => prisma.$disconnect(),
+  error => {
     console.error(error);
-    process.exit(1);
-  })
-  .finally(async () => {
-    await prisma.$disconnect();
-  });
+    process.exitCode = 1;
+  }
+);
